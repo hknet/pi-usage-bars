@@ -747,6 +747,13 @@ describe("provider fetchers", () => {
     });
   });
 
+  it("parses Kimi used_ratio 1 as 100 percent", () => {
+    expect(extractKimiUsageFromPayload({ usages: {
+      limit_5h: { used_ratio: 1 },
+      limit_month_total: { used_ratio: 1 },
+    } })).toMatchObject({ session: 100, weekly: 100 });
+  });
+
   it("parses MiniMax model-remains and multi-service responses", () => {
     const now = Date.parse("2026-02-18T12:00:00.000Z");
     const modelRemains = extractMiniMaxUsageFromPayload({ data: { model_remains: [{

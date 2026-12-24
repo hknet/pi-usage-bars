@@ -821,6 +821,12 @@ function resetFromRemains(value: unknown, nowMs: number): string | undefined {
   return new Date(nowMs + milliseconds).toISOString();
 }
 
+function readKimiUsedRatio(value: unknown): number | null {
+  const ratio = readNumber(value);
+  if (ratio === null || ratio < 0 || ratio > 1) return null;
+  return Number((ratio * 100).toFixed(2));
+}
+
 export function extractKimiUsageFromPayload(payload: unknown, nowMs = Date.now()): UsageData | null {
   const root = asObject(payload);
   if (!root) return null;
@@ -831,11 +837,11 @@ export function extractKimiUsageFromPayload(payload: unknown, nowMs = Date.now()
   if (usagesObject) {
     const fiveHour = asObject(usagesObject.limit_5h ?? usagesObject.limit5h);
     const monthly = asObject(usagesObject.limit_month_total) ?? asObject(usagesObject.limit_month_code);
-    const sessionRatio = readPercentCandidate(readNumber(fiveHour?.used_ratio ?? fiveHour?.usedRatio));
-    const weeklyRatio = readPercentCandidate(readNumber(monthly?.used_ratio ?? monthly?.usedRatio));
-    if (sessionRatio !== null && weeklyRatio !== null) {
+    const sessionPercent = readKimiUsedRatio(fiveHour?.used_ratio ?? fiveHour?.usedRatio);
+    const monthlyPercent = readKimiUsedRatio(monthly?.used_ratio ?? monthly?.usedRatio);
+    if (sessionPercent !== null && monthlyPercent !== null) {
       return hydrateUsageResets({
-        ...normalizeUsagePair(sessionRatio, weeklyRatio),
+        ...normalizeUsagePair(sessionPercent, monthlyPercent),
         sessionLabel: "5-hour",
         weeklyLabel: "Monthly",
         sessionResetsAt: normalizeIsoDate(fiveHour?.reset_time ?? fiveHour?.resetTime),
