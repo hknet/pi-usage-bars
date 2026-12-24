@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.1] - 2026-12-24
+
 ### Fixed
 
 - Treat Kimi Coding's object-form `used_ratio: 1` as 100% (the object-shape support was contributed by [AGPV](https://github.com/AGPV) in [PR #4](https://github.com/hknet/pi-usage-bars/pull/4)).
