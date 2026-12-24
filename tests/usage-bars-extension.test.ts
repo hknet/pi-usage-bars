@@ -278,21 +278,10 @@ describe("usage-bars extension lifecycle", () => {
     const fetchFn = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       requestHeaders = init?.headers;
       return new Response(JSON.stringify({
-        usage: {
-          limit: "2048",
-          used: "512",
-          remaining: "1536",
-          resetTime: "2026-01-09T15:23:13.716839300Z",
+        usages: {
+          limit_5h: { used_ratio: 0.25, reset_time: "2026-01-06T13:33:02.717479433Z" },
+          limit_month_total: { used_ratio: 0.5, reset_time: "2026-02-01T00:00:00Z" },
         },
-        limits: [{
-          window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
-          detail: {
-            limit: "200",
-            used: "50",
-            remaining: "150",
-            resetTime: "2026-01-06T13:33:02.717479433Z",
-          },
-        }],
       }), { status: 200, headers: { "content-type": "application/json" } });
     }) as unknown as FetchLike;
 
@@ -308,11 +297,15 @@ describe("usage-bars extension lifecycle", () => {
     expect(mock.authCalls()).toBe(1);
     expect(harness.emitted).toContainEqual({
       name: "@hk_net/pi-usage-bars:update",
-      data: expect.objectContaining({ provider: "kimi", session: 25, weekly: 25 }),
+      data: expect.objectContaining({
+        provider: "kimi", session: 25, weekly: 0, monthly: 50, weeklyHidden: true, monthlyLabel: "Monthly",
+      }),
     });
     expect(mock.statuses.at(-1)).toContain("Kimi");
-    expect(mock.statuses.at(-1)).toContain("25% 50/200");
-    expect(mock.statuses.at(-1)).toContain("25% 512/2,048");
+    expect(mock.statuses.at(-1)).toContain("5h ");
+    expect(mock.statuses.at(-1)).toContain(" M ");
+    expect(mock.statuses.at(-1)).toContain("25%");
+    expect(mock.statuses.at(-1)).toContain("50%");
     expect(requestHeaders).toMatchObject({ Authorization: "Bearer kimi-token-from-header" });
 
     harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
@@ -845,10 +838,11 @@ describe("usage-bars extension lifecycle", () => {
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
       if (url.endsWith("/spending-limits/me")) {
-        return new Response(JSON.stringify({ user: { exempt: false, limits: [] }, api_keys: [], blocked: { api: null } }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+        return new Response(JSON.stringify({
+          user: { exempt: false, limits: [{ product: "api", amount: 200, used: 50, currency: "EUR" }] },
+          api_keys: [],
+          blocked: { api: null },
+        }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify({ plan_name: "PRO", payg_enabled: true }), {
         status: 200,
@@ -868,9 +862,10 @@ describe("usage-bars extension lifecycle", () => {
     expect(mock.authCalls()).toBe(1);
     expect(harness.emitted).toContainEqual({
       name: "@hk_net/pi-usage-bars:update",
-      data: expect.objectContaining({ provider: "mistral", session: 25, weeklyHidden: true }),
+      data: expect.objectContaining({ provider: "mistral", session: 25, weekly: 25, weeklyLabel: "Spend cap" }),
     });
     expect(mock.statuses.at(-1)).toContain("Mistral M ");
+    expect(mock.statuses.at(-1)).toContain(" L ");
     expect(mock.statuses.at(-1)).toContain("25%");
     expect(mock.statuses.at(-1)).toContain("€25/€100");
 

@@ -739,11 +739,13 @@ describe("provider fetchers", () => {
     };
     expect(extractKimiUsageFromPayload(payload, Date.parse("2026-11-22T18:00:00Z"))).toMatchObject({
       session: 1.71,
-      weekly: 41.14,
+      weekly: 0,
+      monthly: 41.14,
+      weeklyHidden: true,
       sessionLabel: "5-hour",
-      weeklyLabel: "Monthly",
+      monthlyLabel: "Monthly",
       sessionResetsAt: "2026-11-22T20:28:58Z",
-      weeklyResetsAt: "2026-12-02T00:00:00Z",
+      monthlyResetsAt: "2026-12-02T00:00:00Z",
     });
   });
 
@@ -751,7 +753,7 @@ describe("provider fetchers", () => {
     expect(extractKimiUsageFromPayload({ usages: {
       limit_5h: { used_ratio: 1 },
       limit_month_total: { used_ratio: 1 },
-    } })).toMatchObject({ session: 100, weekly: 100 });
+    } })).toMatchObject({ session: 100, weekly: 0, monthly: 100, weeklyHidden: true });
   });
 
   it("parses MiniMax model-remains and multi-service responses", () => {

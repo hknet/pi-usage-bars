@@ -841,11 +841,13 @@ export function extractKimiUsageFromPayload(payload: unknown, nowMs = Date.now()
     const monthlyPercent = readKimiUsedRatio(monthly?.used_ratio ?? monthly?.usedRatio);
     if (sessionPercent !== null && monthlyPercent !== null) {
       return hydrateUsageResets({
-        ...normalizeUsagePair(sessionPercent, monthlyPercent),
+        ...normalizeUsagePair(sessionPercent, 0),
+        monthly: monthlyPercent,
         sessionLabel: "5-hour",
-        weeklyLabel: "Monthly",
+        monthlyLabel: "Monthly",
+        weeklyHidden: true,
         sessionResetsAt: normalizeIsoDate(fiveHour?.reset_time ?? fiveHour?.resetTime),
-        weeklyResetsAt: normalizeIsoDate(monthly?.reset_time ?? monthly?.resetTime),
+        monthlyResetsAt: normalizeIsoDate(monthly?.reset_time ?? monthly?.resetTime),
       }, nowMs);
     }
   }
