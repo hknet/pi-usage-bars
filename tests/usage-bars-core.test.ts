@@ -1174,6 +1174,14 @@ describe("provider fetchers", () => {
     expect((await fetchMistralUsage("bad", { endpoints, fetchFn: async () => jsonResponse(401, {}) })).error).toBe("HTTP 401");
   });
 
+  it("preserves OpenCode Go percentages below 1 without ratio conversion", () => {
+    expect(extractOpenCodeGoUsageFromPayload({ usage: {
+      rolling: { status: "ok", percent: 0.25 },
+      weekly: { status: "ok", percent: 100.25 },
+      monthly: { status: "ok", percent: 0 },
+    } })).toMatchObject({ session: 0.25, weeklyHidden: true, monthly: 0 });
+  });
+
   it("parses and fetches OpenCode Go three-window quota and EntitlementError", async () => {
     const now = Date.parse("2026-11-21T10:00:00.000Z");
     const payload = {

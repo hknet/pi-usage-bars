@@ -1865,8 +1865,8 @@ export function extractOpenCodeGoUsageFromPayload(payload: unknown, nowMs = Date
   const readWindow = (value: unknown) => {
     const win = asObject(value);
     if (!win) return null;
-    const percent = readPercentCandidate(readNumber(win.percent));
-    if (percent === null) return null;
+    const percent = readNumber(win.percent);
+    if (percent === null || percent < 0 || percent > 100) return null;
     return {
       percent: Number(percent.toFixed(2)),
       resetsAt: normalizeIsoDate(win.resetsAt ?? win.resets_at),
