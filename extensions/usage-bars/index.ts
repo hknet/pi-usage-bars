@@ -11,6 +11,7 @@ import { createProvider, envApiKeyAuth } from "@earendil-works/pi-ai";
 import {
   Container,
   Input,
+  Loader,
   Spacer,
   Text,
   type Focusable,
@@ -141,10 +142,17 @@ interface CredentialResolution {
   error?: string;
 }
 
+type UsageRetryFn = (
+  providers: ProviderKey[],
+  signal: AbortSignal,
+  onResult: (provider: ProviderKey, usage?: UsageData) => void,
+) => Promise<void>;
+
 class UsageSelectorComponent extends Container implements Focusable {
   private readonly searchInput: Input;
   private readonly listContainer: Container;
   private readonly hintText: Text;
+  private readonly loadingIndicator: Loader;
   private readonly requestController = new AbortController();
   private readonly tui: TUI;
   private readonly theme: Theme;
@@ -152,6 +160,8 @@ class UsageSelectorComponent extends Container implements Focusable {
   private readonly onCancelCallback: () => void;
   private readonly activeProvider: ProviderKey | null;
   private readonly fetchAllFn: (signal: AbortSignal) => Promise<UsageByProvider>;
+  private readonly retryTimedOutFn: UsageRetryFn;
+  private readonly retryingProviders = new Set<ProviderKey>();
   private allItems: SubscriptionItem[] = [];
   private filteredItems: SubscriptionItem[] = [];
   private selectedIndex = 0;
@@ -176,6 +186,7 @@ class UsageSelectorComponent extends Container implements Focusable {
     keybindings: KeybindingsManager,
     activeProvider: ProviderKey | null,
     fetchAll: (signal: AbortSignal) => Promise<UsageByProvider>,
+    retryTimedOut: UsageRetryFn,
     onCancel: () => void,
   ) {
     super();
@@ -184,16 +195,22 @@ class UsageSelectorComponent extends Container implements Focusable {
     this.keybindings = keybindings;
     this.activeProvider = activeProvider;
     this.fetchAllFn = fetchAll;
+    this.retryTimedOutFn = retryTimedOut;
     this.onCancelCallback = onCancel;
 
     this.addChild(new DynamicBorder((text: string) => theme.fg("accent", text)));
     this.addChild(new Spacer(1));
     this.hintText = new Text("", 0, 0);
+    this.loadingIndicator = new Loader(
+      tui,
+      (text) => theme.fg("accent", text),
+      (text) => theme.fg("muted", text),
+      "Loading…",
+    );
     this.addChild(this.hintText);
     this.addChild(new Spacer(1));
     this.searchInput = new Input();
     this.addChild(this.searchInput);
-    this.addChild(new Spacer(1));
     this.listContainer = new Container();
     this.addChild(this.listContainer);
     this.addChild(new Spacer(1));
@@ -216,9 +233,36 @@ class UsageSelectorComponent extends Container implements Focusable {
       this.loading = false;
       this.hint = "error";
     }
+    this.loadingIndicator.stop();
     this.updateHint();
     this.updateList();
     this.tui.requestRender();
+    const timedOutProviders = this.allItems
+      .filter((item) => /\brequest timeout\b/i.test(item.data.error ?? ""))
+      .map((item) => item.provider);
+    if (timedOutProviders.length > 0) this.retryTimedOutProviders(timedOutProviders);
+  }
+
+  private retryTimedOutProviders(providers: ProviderKey[]): void {
+    for (const provider of providers) this.retryingProviders.add(provider);
+    this.updateList();
+    this.tui.requestRender();
+
+    void this.retryTimedOutFn(providers, this.requestController.signal, (provider, updated) => {
+      if (this.disposed || this.requestController.signal.aborted) return;
+      const item = this.allItems.find((candidate) => candidate.provider === provider);
+      if (item && updated) item.data = updated;
+      this.retryingProviders.delete(provider);
+      this.updateList();
+      this.tui.requestRender();
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.disposed || this.requestController.signal.aborted) return;
+        for (const provider of providers) this.retryingProviders.delete(provider);
+        this.updateList();
+        this.tui.requestRender();
+      });
   }
 
   private updateHint(): void {
@@ -305,7 +349,10 @@ class UsageSelectorComponent extends Container implements Focusable {
 
     const indent = "    ";
     if (item.data.error) {
-      this.listContainer.addChild(new Text(indent + theme.fg("error", item.data.error), 0, 0));
+      const retrying = this.retryingProviders.has(item.provider)
+        ? theme.fg("dim", " · retrying in background…")
+        : "";
+      this.listContainer.addChild(new Text(indent + theme.fg("error", item.data.error) + retrying, 0, 0));
     } else {
       const session = clampPercent(item.data.session);
       const weekly = clampPercent(item.data.weekly);
@@ -405,9 +452,10 @@ class UsageSelectorComponent extends Container implements Focusable {
   private updateList(): void {
     this.listContainer.clear();
     if (this.loading) {
-      this.listContainer.addChild(new Text(this.theme.fg("muted", "  Loading…"), 0, 0));
+      this.listContainer.addChild(this.loadingIndicator);
       return;
     }
+    this.listContainer.addChild(new Spacer(1));
     if (this.filteredItems.length === 0) {
       this.listContainer.addChild(new Text(this.theme.fg("muted", "  No matching configured providers"), 0, 0));
       return;
@@ -486,6 +534,7 @@ class UsageSelectorComponent extends Container implements Focusable {
   dispose(): void {
     this.disposed = true;
     this.requestController.abort();
+    this.loadingIndicator.stop();
   }
 }
 
@@ -846,6 +895,36 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
     } while (pollQueued && !sessionController?.signal.aborted);
   }
 
+  async function retryTimedOutForContext(
+    ctx: ExtensionContext,
+    providers: ProviderKey[],
+    signal: AbortSignal,
+    onResult: (provider: ProviderKey, usage?: UsageData) => void,
+  ): Promise<void> {
+    await Promise.all(providers.map(async (provider) => {
+      try {
+        const credential = await resolveCredential(ctx, provider);
+        if (signal.aborted) return;
+        if (credential.error) {
+          onResult(provider, { session: 0, weekly: 0, error: `auth resolution failed (${credential.error})` });
+        } else if (credential.token) {
+          const usage = await fetchUsageWithToken(provider, credential.token, signal);
+          if (!signal.aborted) onResult(provider, usage);
+        } else {
+          onResult(provider);
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          onResult(provider, {
+            session: 0,
+            weekly: 0,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }));
+  }
+
   async function fetchAllForContext(ctx: ExtensionContext, signal: AbortSignal): Promise<UsageByProvider> {
     const resolutions = await Promise.all(PROVIDERS.map(async (provider) =>
       [provider, await resolveCredential(ctx, provider)] as const));
@@ -935,6 +1014,7 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
           keybindings,
           state.activeProvider,
           (signal) => fetchAllForContext(ctx, signal),
+          (providers, signal, onResult) => retryTimedOutForContext(ctx, providers, signal, onResult),
           () => done(),
         ));
       void poll();

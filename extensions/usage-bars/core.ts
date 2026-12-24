@@ -1623,6 +1623,19 @@ export async function fetchZaiUsage(
 
   const zaiUsage = extractZaiUsageFromPayload(result.data);
   if (zaiUsage) return zaiUsage;
+
+  const payload = asObject(result.data);
+  const apiMessage = typeof payload?.msg === "string"
+    ? payload.msg
+    : typeof payload?.message === "string"
+      ? payload.message
+      : "";
+  const noCodingPlan = /(?:不存在|未开通|没有)\s*coding\s*plan/i.test(apiMessage) ||
+    /\b(?:no|without)\s+(?:an?\s+)?(?:active\s+)?coding\s+plan\b|\b(?:does not|doesn't)\s+have\s+(?:an?\s+)?coding\s+plan\b|\bcoding\s+plan\s+(?:not found|does not exist|is not active)\b/i.test(apiMessage);
+  if (noCodingPlan) {
+    return { session: 0, weekly: 0, error: "No ZAI Coding Plan found for this account" };
+  }
+
   return extractUsageFromPayload(result.data) ?? { session: 0, weekly: 0, error: "unrecognized response shape" };
 }
 

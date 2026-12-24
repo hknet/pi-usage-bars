@@ -1007,6 +1007,22 @@ describe("provider fetchers", () => {
     });
   });
 
+  it("reports a ZAI account with no Coding Plan instead of an unrecognized response shape", async () => {
+    const usage = await fetchZaiUsage("token", "zai", {
+      endpoints,
+      fetchFn: async () => jsonResponse(200, {
+        code: 500,
+        msg: "当前用户不存在coding plan",
+        success: false,
+      }),
+    });
+    expect(usage).toMatchObject({
+      session: 0,
+      weekly: 0,
+      error: "No ZAI Coding Plan found for this account",
+    });
+  });
+
   it("uses separate ZAI Global and China endpoints", async () => {
     const urls: string[] = [];
     const fetchFn: FetchLike = async (url) => {

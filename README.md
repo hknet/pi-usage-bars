@@ -102,7 +102,7 @@ Usage refresh runs in interactive TUI sessions every two minutes. It does not ru
 
 ### `/usage`
 
-Run `/usage` to open a searchable list of configured supported providers. The selected provider's details are expanded; use the configured selection and page-navigation keybindings to browse the bounded list.
+Run `/usage` to open a searchable list of configured supported providers. The selected provider's details are expanded; use the configured selection and page-navigation keybindings to browse the bounded list. An animated spinner appears while data loads; timed-out providers are retried once in the background, and closing the selector cancels pending retries.
 
 <img width="50%" alt="/usage command" src="https://github.com/user-attachments/assets/50058db1-5de5-4bc7-af37-d4b211112dfd" />
 

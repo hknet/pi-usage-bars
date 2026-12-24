@@ -611,8 +611,12 @@ describe("usage-bars extension lifecycle", () => {
     harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
   });
 
-  it("aborts /usage requests when the custom component closes", async () => {
+  it("shows a spinner while /usage data is loading and stops it when the component closes", async () => {
     let selectorRequestAborted = false;
+    let tuiRenderRequests = 0;
+    let spinnerRendersDuringLoad = 0;
+    let spinnerRendersAfterDispose = 0;
+    let loadingOutput = "";
     const fetchFn = (async (_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => {
@@ -633,24 +637,280 @@ describe("usage-bars extension lifecycle", () => {
       configured: provider === "openai-codex",
     });
     context.ui.custom = async (factory: (...args: any[]) => any) => {
-      let component: { handleInput?(data: string): void; dispose?(): void } | undefined;
+      let component: {
+        render?(width: number): readonly string[];
+        handleInput?(data: string): void;
+        dispose?(): void;
+      } | undefined;
       await new Promise<void>((resolve) => {
         void Promise.resolve(factory(
-          { terminal: { rows: 24 }, requestRender() {} },
+          {
+            terminal: { rows: 24 },
+            requestRender() { tuiRenderRequests += 1; },
+          },
           context.ui.theme,
           { matches: (data: string, binding: string) => data === "escape" && binding === "tui.select.cancel" },
           resolve,
         )).then((created) => {
-          component = created;
-          setTimeout(() => component?.handleInput?.("escape"), 10);
+          const selector = created as {
+            render?(width: number): readonly string[];
+            handleInput?(data: string): void;
+            dispose?(): void;
+          };
+          component = selector;
+          loadingOutput = selector.render?.(80).join("\n") ?? "";
+          const rendersAtOpen = tuiRenderRequests;
+          setTimeout(() => {
+            spinnerRendersDuringLoad = tuiRenderRequests - rendersAtOpen;
+            component?.handleInput?.("escape");
+          }, 120);
         });
+      });
+      component?.dispose?.();
+      const rendersAtDispose = tuiRenderRequests;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      spinnerRendersAfterDispose = tuiRenderRequests - rendersAtDispose;
+    };
+
+    await harness.commands.get("usage")?.handler("", mock.context);
+    expect(selectorRequestAborted).toBeTrue();
+    expect(loadingOutput).toContain("Loading…");
+    expect(loadingOutput).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Loading…/);
+    expect(spinnerRendersDuringLoad).toBeGreaterThan(0);
+    expect(spinnerRendersAfterDispose).toBe(0);
+  });
+
+  it("refreshes only timed-out /usage providers in the background and applies results independently", async () => {
+    let codexAttempts = 0;
+    let zaiAttempts = 0;
+    let fireworksAccountAttempts = 0;
+    let fireworksBillingAttempts = 0;
+    let resolveFireworksRetry: ((response: Response) => void) | undefined;
+    let outputDuringRetry = "";
+    let outputAfterRetry = "";
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/backend-api/wham/usage")) {
+        codexAttempts += 1;
+        if (codexAttempts === 1) throw new Error("request timeout");
+        return new Response(JSON.stringify({
+          rate_limit: {
+            primary_window: { used_percent: 12 },
+            secondary_window: { used_percent: 34 },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/api/monitor/usage/quota/limit")) {
+        zaiAttempts += 1;
+        return new Response(JSON.stringify({ data: { limits: [
+          { type: "TOKENS_LIMIT", unit: 3, percentage: 20 },
+          { type: "TOKENS_LIMIT", unit: 6, percentage: 40 },
+        ] } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/accounts?pageSize=")) {
+        fireworksAccountAttempts += 1;
+        return new Response(JSON.stringify({
+          accounts: [{ name: "accounts/test-account" }],
+          totalSize: 1,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/billing/summary")) {
+        fireworksBillingAttempts += 1;
+        if (fireworksBillingAttempts === 1) throw new Error("request timeout");
+        return new Promise<Response>((resolve, reject) => {
+          resolveFireworksRetry = resolve;
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+            once: true,
+          });
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "fireworks", {
+      configured: true,
+      source: "Environment variable",
+      token: "resolved-by-pi",
+    });
+    const context = mock.context as any;
+    context.modelRegistry.getProvider = (provider: string) =>
+      ["openai-codex", "zai", "fireworks"].includes(provider) ? {} : undefined;
+    context.modelRegistry.getProviderAuthStatus = (provider: string) => ({
+      configured: ["openai-codex", "zai", "fireworks"].includes(provider),
+    });
+    context.ui.custom = async (factory: (...args: any[]) => any) => {
+      const component = factory(
+        { terminal: { rows: 24 }, requestRender() {} },
+        context.ui.theme,
+        { matches: (data: string, binding: string) => data === "down" && binding === "tui.select.down" },
+        () => {},
+      ) as {
+        render(width: number): readonly string[];
+        handleInput?(data: string): void;
+        dispose?(): void;
+      };
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(codexAttempts).toBe(2);
+      expect(zaiAttempts).toBe(1);
+      expect(fireworksAccountAttempts).toBe(2);
+      expect(fireworksBillingAttempts).toBe(2);
+      outputDuringRetry = component.render(100).join("\n");
+      expect(outputDuringRetry).toContain("12%");
+      expect(outputDuringRetry).not.toContain("request timeout");
+      component.handleInput?.("down");
+      component.handleInput?.("down");
+      outputDuringRetry = component.render(100).join("\n");
+      expect(outputDuringRetry).toContain("billing summary: request timeout");
+      expect(outputDuringRetry).toContain("retrying in background");
+      resolveFireworksRetry?.(new Response(JSON.stringify({ lineItems: [
+        { totalCost: { currencyCode: "USD", units: "0", nanos: 500_000_000 } },
+      ] }), { status: 200, headers: { "content-type": "application/json" } }));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      outputAfterRetry = component.render(100).join("\n");
+      component.dispose?.();
+    };
+
+    await harness.commands.get("usage")?.handler("", mock.context);
+    expect(outputAfterRetry).not.toContain("request timeout");
+    expect(outputAfterRetry).toContain("Spent · month");
+    expect(codexAttempts).toBe(2);
+    expect(zaiAttempts).toBe(1);
+    expect(fireworksAccountAttempts).toBe(2);
+    expect(fireworksBillingAttempts).toBe(2);
+  });
+
+  it("does not loop when a background /usage retry also times out", async () => {
+    let fetchAttempts = 0;
+    let output = "";
+    const fetchFn = (async () => {
+      fetchAttempts += 1;
+      throw new Error("request timeout");
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "openai-codex", {
+      configured: true,
+      source: "OAuth",
+      token: "resolved-by-pi",
+    });
+    const context = mock.context as any;
+    context.modelRegistry.getProvider = (provider: string) => provider === "openai-codex" ? {} : undefined;
+    context.modelRegistry.getProviderAuthStatus = (provider: string) => ({
+      configured: provider === "openai-codex",
+    });
+    context.ui.custom = async (factory: (...args: any[]) => any) => {
+      const component = factory(
+        { terminal: { rows: 24 }, requestRender() {} },
+        context.ui.theme,
+        { matches: () => false },
+        () => {},
+      ) as { render(width: number): readonly string[]; dispose?(): void };
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      output = component.render(80).join("\n");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(fetchAttempts).toBe(2);
+      component.dispose?.();
+    };
+
+    await harness.commands.get("usage")?.handler("", mock.context);
+    expect(output).toContain("request timeout");
+    expect(output).not.toContain("retrying in background");
+    expect(fetchAttempts).toBe(2);
+  });
+
+  it("cancels a background /usage retry when the selector closes", async () => {
+    let fetchAttempts = 0;
+    let retryAborted = false;
+    const fetchFn = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchAttempts += 1;
+      if (fetchAttempts === 1) throw new Error("request timeout");
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          retryAborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      });
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "openai-codex", {
+      configured: true,
+      source: "OAuth",
+      token: "resolved-by-pi",
+    });
+    const context = mock.context as any;
+    context.modelRegistry.getProvider = (provider: string) => provider === "openai-codex" ? {} : undefined;
+    context.modelRegistry.getProviderAuthStatus = (provider: string) => ({
+      configured: provider === "openai-codex",
+    });
+    context.ui.custom = async (factory: (...args: any[]) => any) => {
+      let component: { handleInput?(data: string): void; dispose?(): void } | undefined;
+      await new Promise<void>((resolve) => {
+        component = factory(
+          { terminal: { rows: 24 }, requestRender() {} },
+          context.ui.theme,
+          { matches: (data: string, binding: string) => data === "escape" && binding === "tui.select.cancel" },
+          resolve,
+        );
+        setTimeout(() => component?.handleInput?.("escape"), 30);
       });
       component?.dispose?.();
     };
 
     await harness.commands.get("usage")?.handler("", mock.context);
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(selectorRequestAborted).toBeTrue();
+    expect(fetchAttempts).toBe(2);
+    expect(retryAborted).toBeTrue();
+  });
+
+  it("stops the /usage spinner after data loads", async () => {
+    let tuiRenderRequests = 0;
+    let spinnerRendersAfterLoad = 0;
+    let loadedOutput = "";
+    const fetchFn = (async () => new Response(JSON.stringify({
+      rate_limit: {
+        primary_window: { used_percent: 12 },
+        secondary_window: { used_percent: 34 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "openai-codex", {
+      configured: true,
+      source: "OAuth",
+      token: "resolved-by-pi",
+    });
+    const context = mock.context as any;
+    context.modelRegistry.getProvider = (provider: string) => provider === "openai-codex" ? {} : undefined;
+    context.modelRegistry.getProviderAuthStatus = (provider: string) => ({
+      configured: provider === "openai-codex",
+    });
+    context.ui.custom = async (factory: (...args: any[]) => any) => {
+      const component = factory(
+        {
+          terminal: { rows: 24 },
+          requestRender() { tuiRenderRequests += 1; },
+        },
+        context.ui.theme,
+        { matches: () => false },
+        () => {},
+      ) as {
+        render(width: number): readonly string[];
+        dispose?(): void;
+      };
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      loadedOutput = component.render(80).join("\n");
+      const rendersAfterLoad = tuiRenderRequests;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      spinnerRendersAfterLoad = tuiRenderRequests - rendersAfterLoad;
+      component.dispose?.();
+    };
+
+    await harness.commands.get("usage")?.handler("", mock.context);
+    expect(loadedOutput).not.toContain("Loading…");
+    expect(loadedOutput).toContain("Codex");
+    expect(spinnerRendersAfterLoad).toBe(0);
   });
 
   it("relies on model_select rather than checking the model every turn", () => {

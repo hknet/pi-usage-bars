@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- Added Pi's animated spinner to `/usage` loading and a one-time background retry for timed-out providers. Successful retries update independently; closing the selector cancels pending retries.
+
+### Fixed
+
+- Report ZAI's explicit no-Coding-Plan response instead of a generic unrecognized-response error.
+
 ## [0.9.1] - 2026-12-24
 
 ### Fixed
