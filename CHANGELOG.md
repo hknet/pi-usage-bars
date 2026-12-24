@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-24
+
 ### Added
 
 - Added Mistral billing support (`mistral`) using `GET /v1/billing/budget` (`api_budget` only), `/v1/billing/spending-limits/me`, and `/v1/billing/subscription`, live-verified with a standard `MISTRAL_API_KEY`.
