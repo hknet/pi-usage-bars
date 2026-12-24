@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-24
+
 ### Added
 
 - Added Pi's animated spinner to `/usage` loading and a one-time background retry for timed-out providers. Successful retries update independently; closing the selector cancels pending retries.
