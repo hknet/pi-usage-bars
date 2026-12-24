@@ -642,6 +642,7 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
       );
     }
     if (!data.weeklyHidden) {
+      const weeklyPrefix = data.weeklyLabel === "Monthly" ? "M " : "W ";
       quotaLanes.push(
         theme.fg("muted", weeklyPrefix) + renderBar(theme, weekly) + " " + renderPercent(theme, data.weekly) +
           (data.weeklyQuota ? theme.fg("muted", ` ${formatQuota(data.weeklyQuota, true)}`) : "") +
