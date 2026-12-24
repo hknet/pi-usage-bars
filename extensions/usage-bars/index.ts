@@ -28,16 +28,23 @@ import {
   fetchFireworksUsage,
   fetchKimiUsage,
   fetchMiniMaxUsage,
+  fetchMistralUsage,
   fetchMoonshotBalance,
+  fetchOpenCodeGoUsage,
   fetchOpenRouterUsage,
+  fetchRadiusUsage,
   fetchVercelCredits,
   fetchXaiUsage,
+  fetchXiaomiBalance,
+  fetchXiaomiTokenPlanUsage,
   fetchZaiUsage,
   formatFinancialAmount,
   formatPercent,
   formatQuota,
+  isProviderRoute,
   providerToPiProviderId,
   resolveUsageEndpoints,
+  DEFAULT_RADIUS_API_ENDPOINT,
   type AccountBalance,
   type AccountSpend,
   type FetchLike,
@@ -72,6 +79,13 @@ const PROVIDERS: readonly ProviderKey[] = [
   "vercel",
   "fireworks",
   "xai",
+  "mistral",
+  "opencode-go",
+  "radius",
+  "xiaomi",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-ams",
+  "xiaomi-token-plan-sgp",
 ];
 
 const PROVIDER_LABELS: Record<ProviderKey, string> = {
@@ -90,6 +104,13 @@ const PROVIDER_LABELS: Record<ProviderKey, string> = {
   vercel: "Vercel AI Gateway",
   fireworks: "Fireworks",
   xai: "xAI",
+  mistral: "Mistral",
+  "opencode-go": "OpenCode Go",
+  radius: "Radius",
+  xiaomi: "Xiaomi MiMo",
+  "xiaomi-token-plan-cn": "Xiaomi Token Plan (China)",
+  "xiaomi-token-plan-ams": "Xiaomi Token Plan (Europe)",
+  "xiaomi-token-plan-sgp": "Xiaomi Token Plan (Singapore)",
 };
 
 function formatAccountBalance(balance: AccountBalance): string {
@@ -294,8 +315,12 @@ class UsageSelectorComponent extends Container implements Focusable {
       const weeklyReset = item.data.weeklyResetsIn
         ? theme.fg("dim", `  resets in ${item.data.weeklyResetsIn}`)
         : "";
+      const monthlyReset = item.data.monthlyResetsIn
+        ? theme.fg("dim", `  resets in ${item.data.monthlyResetsIn}`)
+        : "";
       const sessionLabel = (item.data.sessionLabel ?? "Session").slice(0, 9).padEnd(10);
       const weeklyLabel = (item.data.weeklyLabel ?? "Weekly").slice(0, 9).padEnd(10);
+      const monthlyLabel = (item.data.monthlyLabel ?? "Monthly").slice(0, 9).padEnd(10);
 
       if (!item.data.quotaHidden) {
         if (!item.data.sessionHidden) {
@@ -314,6 +339,17 @@ class UsageSelectorComponent extends Container implements Focusable {
               theme.fg(colorForPercent(weekly), formatPercent(item.data.weekly).padStart(4)) +
               (item.data.weeklyQuota ? theme.fg("muted", `  ${formatQuota(item.data.weeklyQuota)}`) : "") +
               weeklyReset,
+            0,
+            0,
+          ));
+        }
+        if (item.data.monthly !== undefined) {
+          const monthly = clampPercent(item.data.monthly);
+          this.listContainer.addChild(new Text(
+            indent + theme.fg("muted", monthlyLabel) + this.renderBar(monthly) + " " +
+              theme.fg(colorForPercent(monthly), formatPercent(item.data.monthly).padStart(4)) +
+              (item.data.monthlyQuota ? theme.fg("muted", `  ${formatQuota(item.data.monthlyQuota)}`) : "") +
+              monthlyReset,
             0,
             0,
           ));
@@ -512,6 +548,13 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
     vercel: null,
     fireworks: null,
     xai: null,
+    mistral: null,
+    "opencode-go": null,
+    radius: null,
+    xiaomi: null,
+    "xiaomi-token-plan-cn": null,
+    "xiaomi-token-plan-ams": null,
+    "xiaomi-token-plan-sgp": null,
     activeProvider: null,
     activeCredential: "provider",
     activeModel: undefined,
@@ -582,9 +625,14 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
       ? "5h "
       : data.sessionLabel === "Interval"
         ? "I "
-        : data.sessionLabel === "Key limit"
+        : data.sessionLabel === "Key limit" || data.sessionLabel === "Spend cap"
           ? "L "
-          : "S ";
+          : data.sessionLabel === "Monthly" || data.sessionLabel === "API month"
+            ? "M "
+            : data.sessionLabel === "Period"
+              ? "P "
+              : "S ";
+    const weeklyPrefix = data.weeklyLabel === "Spend cap" ? "L " : "W ";
     const quotaLanes: string[] = [];
     if (!data.sessionHidden) {
       quotaLanes.push(
@@ -595,9 +643,17 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
     }
     if (!data.weeklyHidden) {
       quotaLanes.push(
-        theme.fg("muted", "W ") + renderBar(theme, weekly) + " " + renderPercent(theme, data.weekly) +
+        theme.fg("muted", weeklyPrefix) + renderBar(theme, weekly) + " " + renderPercent(theme, data.weekly) +
           (data.weeklyQuota ? theme.fg("muted", ` ${formatQuota(data.weeklyQuota, true)}`) : "") +
           (data.weeklyResetsIn ? theme.fg("dim", ` ⟳ ${data.weeklyResetsIn}`) : ""),
+      );
+    }
+    if (data.monthly !== undefined) {
+      const monthly = clampPercent(data.monthly);
+      quotaLanes.push(
+        theme.fg("muted", "M ") + renderBar(theme, monthly) + " " + renderPercent(theme, data.monthly) +
+          (data.monthlyQuota ? theme.fg("muted", ` ${formatQuota(data.monthlyQuota, true)}`) : "") +
+          (data.monthlyResetsIn ? theme.fg("dim", ` ⟳ ${data.monthlyResetsIn}`) : ""),
       );
     }
     const status =
@@ -638,9 +694,28 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
     return source === "OAuth";
   }
 
+  function isDefaultRadiusGateway(ctx: ExtensionContext): boolean {
+    const env = dependencies.env ?? process.env;
+    const configuredGateway = env.PI_RADIUS_GATEWAY?.trim();
+    if (configuredGateway) {
+      try {
+        const normalized = /^https?:\/\//i.test(configuredGateway) ? configuredGateway : `https://${configuredGateway}`;
+        if (new URL(normalized).origin !== new URL(DEFAULT_RADIUS_API_ENDPOINT).origin) return false;
+      } catch {
+        return false;
+      }
+    }
+    const registered = ctx.modelRegistry.getProvider("radius") as {
+      getModels?: () => readonly { baseUrl?: string }[];
+    } | undefined;
+    const models = typeof registered?.getModels === "function" ? registered.getModels() : [];
+    return models.every((model) => isProviderRoute("radius", model.baseUrl));
+  }
+
   async function resolveCredential(ctx: ExtensionContext, provider: ProviderKey): Promise<CredentialResolution> {
     const providerId = providerToPiProviderId(provider);
     if (!ctx.modelRegistry.getProvider(providerId)) return {};
+    if (provider === "radius" && !isDefaultRadiusGateway(ctx)) return {};
     const status = ctx.modelRegistry.getProviderAuthStatus(providerId);
     if (!status.configured) return {};
 
@@ -698,6 +773,13 @@ export default function (pi: ExtensionAPI, dependencies: UsageBarsDependencies =
       case "vercel": return fetchVercelCredits(token, config);
       case "fireworks": return fetchFireworksUsage(token, config);
       case "xai": return fetchXaiUsage(token, config);
+      case "mistral": return fetchMistralUsage(token, config);
+      case "opencode-go": return fetchOpenCodeGoUsage(token, config);
+      case "radius": return fetchRadiusUsage(token, config);
+      case "xiaomi": return fetchXiaomiBalance(token, config);
+      case "xiaomi-token-plan-cn": return fetchXiaomiTokenPlanUsage(token, "xiaomi-token-plan-cn", config);
+      case "xiaomi-token-plan-ams": return fetchXiaomiTokenPlanUsage(token, "xiaomi-token-plan-ams", config);
+      case "xiaomi-token-plan-sgp": return fetchXiaomiTokenPlanUsage(token, "xiaomi-token-plan-sgp", config);
     }
   }
 

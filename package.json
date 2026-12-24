@@ -18,7 +18,11 @@
     "baseten",
     "vercel",
     "fireworks",
-    "xai"
+    "xai",
+    "mistral",
+    "opencode",
+    "radius",
+    "xiaomi"
   ],
   "license": "MIT",
   "repository": {
@@ -68,9 +72,9 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@types/bun": "1.4.3",
     "@types/node": "24.13.3",
     "typescript": "5.9.3"

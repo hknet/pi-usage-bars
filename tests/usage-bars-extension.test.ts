@@ -829,6 +829,242 @@ describe("usage-bars extension lifecycle", () => {
     harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
   });
 
+  it("polls Mistral through Pi auth and renders included API budget", async () => {
+    const fetchFn = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = String(input);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer mistral-token");
+      if (url.endsWith("/budget")) {
+        return new Response(JSON.stringify({
+          api_budget: {
+            initial_budget: 100,
+            usage_percentage: 25,
+            included: true,
+            currency: "EUR",
+            reset_at: "2027-01-01T00:00:00Z",
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.endsWith("/spending-limits/me")) {
+        return new Response(JSON.stringify({ user: { exempt: false, limits: [] }, api_keys: [], blocked: { api: null } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ plan_name: "PRO", payg_enabled: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "mistral", {
+      configured: true,
+      source: "Environment variable",
+      token: "mistral-token",
+    });
+    harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, mock.context);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(mock.authCalls()).toBe(1);
+    expect(harness.emitted).toContainEqual({
+      name: "@hk_net/pi-usage-bars:update",
+      data: expect.objectContaining({ provider: "mistral", session: 25, weeklyHidden: true }),
+    });
+    expect(mock.statuses.at(-1)).toContain("Mistral M ");
+    expect(mock.statuses.at(-1)).toContain("25%");
+    expect(mock.statuses.at(-1)).toContain("€25/€100");
+
+    harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
+  });
+
+  it("polls OpenCode Go through Pi auth and renders all three quota lanes in the footer", async () => {
+    const fetchFn = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      expect(String(input)).toBe("https://opencode.ai/inference/go/v1/usage");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer opencode-token");
+      return new Response(JSON.stringify({
+        usage: {
+          rolling: { status: "ok", percent: 30, resetsAt: "2027-01-01T15:00:00.000Z" },
+          weekly: { status: "ok", percent: 60, resetsAt: "2027-01-04T00:00:00.000Z" },
+          monthly: { status: "ok", percent: 45, resetsAt: "2027-02-01T00:00:00.000Z" },
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "opencode-go", {
+      configured: true,
+      source: "Environment variable",
+      token: "opencode-token",
+    });
+    harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, mock.context);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(harness.emitted).toContainEqual({
+      name: "@hk_net/pi-usage-bars:update",
+      data: expect.objectContaining({ provider: "opencode-go", session: 30, weekly: 60, monthly: 45 }),
+    });
+    const status = mock.statuses.at(-1) ?? "";
+    expect(status).toContain("OpenCode Go 5h ");
+    expect(status).toContain("30%");
+    expect(status).toContain(" W ");
+    expect(status).toContain("60%");
+    expect(status).toContain(" M ");
+    expect(status).toContain("45%");
+
+    harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
+  });
+
+  it("polls Radius through Pi auth and renders membership quota and balance", async () => {
+    const fetchFn = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = String(input);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer radius-token");
+      if (url === "https://radius.pi.dev/v1/context") {
+        return new Response(JSON.stringify({
+          ok: true,
+          actor: { principal_id: "usr_1", principal_kind: "user", features: [] },
+          organization: { id: "org_1", name: "Org", role: "owner" },
+          scopes: ["gateway"],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url === "https://radius.pi.dev/v1/organizations/org_1/billing") {
+        return new Response(JSON.stringify({
+          ok: true,
+          currency: "USD",
+          balance: { credit_balance: 20, reserved: 0, available: 20, updated_at: null },
+          current_period: { actual_charged: 3.5 },
+          all_time: { actual_charged: 10 },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        currency: "USD",
+        tiers: [{ id: "light", label: "Light", monthly_price: 15, monthly_allowance: 18 }],
+        membership: { id: "mem_1", status: "active", current_period_end: "2027-01-15T00:00:00Z" },
+        seats: [{ principal_id: "usr_1", tier: "light", allowance: 18, used: 9 }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "radius", {
+      configured: true,
+      source: "OAuth",
+      token: "radius-token",
+    });
+    harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, mock.context);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(harness.emitted).toContainEqual({
+      name: "@hk_net/pi-usage-bars:update",
+      data: expect.objectContaining({
+        provider: "radius",
+        session: 50,
+        accountBalance: { amount: 20, unit: "USD", label: "Balance" },
+      }),
+    });
+    const status = mock.statuses.at(-1) ?? "";
+    expect(status).toContain("Radius M ");
+    expect(status).toContain("50%");
+    expect(status).toContain("$9/$18");
+    expect(status).toContain("$20.00");
+
+    harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
+  });
+
+  it("never sends a custom-gateway Radius credential to radius.pi.dev in polling or /usage", async () => {
+    const requested: string[] = [];
+    const fetchFn = (async (input: Parameters<typeof fetch>[0]) => {
+      requested.push(String(input));
+      return new Response("{}", { status: 200 });
+    }) as unknown as FetchLike;
+
+    // 1. Custom PI_RADIUS_GATEWAY in env blocks active polling and /usage.
+    const envHarness = createHarness({
+      fetchFn,
+      env: { PI_RADIUS_GATEWAY: "https://custom-radius.example.com" },
+    });
+    const envMock = createContext("tui", "radius", {
+      configured: true,
+      source: "OAuth",
+      token: "custom-gateway-token",
+    });
+    const envCtx = envMock.context as any;
+    envCtx.modelRegistry.getProvider = (id: string) => id === "radius" ? {} : undefined;
+    envCtx.modelRegistry.getProviderAuthStatus = (id: string) => ({ configured: id === "radius" });
+    envCtx.ui.custom = async (factory: (...args: any[]) => any) => {
+      let component: { dispose?(): void } | undefined;
+      await new Promise<void>((resolve) => {
+        void Promise.resolve(factory(
+          { terminal: { rows: 24 }, requestRender() {} },
+          envCtx.ui.theme,
+          { matches: () => false },
+          resolve,
+        )).then((created) => {
+          component = created;
+          setTimeout(resolve, 25);
+        });
+      });
+      component?.dispose?.();
+    };
+
+    envHarness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, envMock.context);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await envHarness.commands.get("usage")?.handler("", envMock.context);
+    envHarness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, envMock.context);
+
+    expect(envMock.authCalls()).toBe(0);
+    expect(requested).toHaveLength(0);
+
+    // 2. Registered radius provider whose models point at a custom origin also blocks /usage.
+    const modelHarness = createHarness({ fetchFn });
+    const modelMock = createContext("tui", "radius", {
+      configured: true,
+      source: "OAuth",
+      token: "custom-model-gateway-token",
+    });
+    const modelCtx = modelMock.context as any;
+    modelCtx.modelRegistry.getProvider = (id: string) => id === "radius"
+      ? { getModels: () => [{ id: "m1", baseUrl: "https://radius.internal.example/v1" }] }
+      : undefined;
+    modelCtx.modelRegistry.getProviderAuthStatus = (id: string) => ({ configured: id === "radius" });
+    modelCtx.ui.custom = envCtx.ui.custom;
+
+    await modelHarness.commands.get("usage")?.handler("", modelMock.context);
+    expect(modelMock.authCalls()).toBe(0);
+    expect(requested).toHaveLength(0);
+  });
+
+  it("polls Xiaomi MiMo Token Plan through Pi auth and renders compact credit quota", async () => {
+    const fetchFn = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      expect(String(input)).toBe("https://token-plan-ams.xiaomimimo.com/v1/platform/token_plan");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer tp-test");
+      return new Response(JSON.stringify({
+        object: "token_plan",
+        period: { start_at: "2026-12-01 00:00:00", end_at: "2027-01-01 00:00:00" },
+        quota: { total_credits: 4_100_000_000, used_credits: 1_025_000_000, remaining_credits: 3_075_000_000 },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as FetchLike;
+
+    const harness = createHarness({ fetchFn });
+    const mock = createContext("tui", "xiaomi-token-plan-ams", {
+      configured: true,
+      source: "Environment variable",
+      token: "tp-test",
+    });
+    harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, mock.context);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(harness.emitted).toContainEqual({
+      name: "@hk_net/pi-usage-bars:update",
+      data: expect.objectContaining({ provider: "xiaomi-token-plan-ams", session: 25, weeklyHidden: true }),
+    });
+    const status = mock.statuses.at(-1) ?? "";
+    expect(status).toContain("Xiaomi Token Plan (Europe) P ");
+    expect(status).toContain("25%");
+    expect(status).toContain("1B/4.1B credits");
+
+    harness.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, mock.context);
+  });
+
   it("guards the custom command outside interactive TUI mode", async () => {
     const harness = createHarness();
     const mock = createContext("rpc");

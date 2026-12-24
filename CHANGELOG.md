@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- Added Mistral billing support (`mistral`) using `GET /v1/billing/budget` (`api_budget` only), `/v1/billing/spending-limits/me`, and `/v1/billing/subscription`, live-verified with a standard `MISTRAL_API_KEY`.
+- Added OpenCode Go three-window quota support (`opencode-go`) using `GET /inference/go/v1/usage`, including an optional third (`monthly`) quota lane in `UsageData`, footer, and `/usage`, and neutral `403 EntitlementError` handling when a shared `OPENCODE_API_KEY` has no active Go subscription.
+- Added Radius membership quota and pay-as-you-go balance/spend support (`radius`) against the fixed first-party `https://radius.pi.dev` OpenAPI endpoints (`/v1/context`, `/v1/organizations/{id}/billing`, `/v1/organizations/{id}/billing/membership`).
+- Added Xiaomi MiMo pay-as-you-go balance (`xiaomi`) and regional Token Plan credit quota support (`xiaomi-token-plan-cn`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-sgp`).
+
+### Changed
+
+- Updated the development and test baseline to Pi SDK 1.11.0 and verified extension loading with Pi 1.11.0.
+
+### Documentation
+
+- Audited Pi 1.11.0 providers (including the new `google-ai-ultra` provider), refreshed Qwen Token Plan and Xiaomi MiMo findings, and documented implementation status and follow-up candidates (Together AI) in `docs/provider-research.md`.
+
 ## [0.8.0] - 2026-11-17
 
 ### Added

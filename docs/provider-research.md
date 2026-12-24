@@ -4,21 +4,22 @@ This document records providers considered for usage-bar support. Recheck blocke
 
 ## Qwen Token Plan
 
-**Status:** Blocked — no account-usage surface found as of 2026-08-13.
+**Status:** Blocked for Pi's inference credential — updated 2026-12-24.
 
-Pi 0.84.1 supports these provider IDs:
+As of Pi 1.11.0, Pi registers four Qwen Token Plan provider IDs:
 
-- `qwen-token-plan`
-- `qwen-token-plan-individual`
-- `qwen-token-plan-cn`
+- `qwen-token-plan` (Team, `QWEN_TOKEN_PLAN_TEAM_API_KEY` / `QWEN_TOKEN_PLAN_API_KEY`)
+- `qwen-token-plan-cn` (Team China, `QWEN_TOKEN_PLAN_TEAM_CN_API_KEY` / `QWEN_TOKEN_PLAN_CN_API_KEY`)
+- `qwen-token-plan-individual` (Individual, `QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY` / `QWEN_TOKEN_PLAN_API_KEY`)
+- `qwen-token-plan-individual-cn` (Individual China, added in Pi 1.5.1, `QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY` / `QWEN_TOKEN_PLAN_CN_API_KEY`)
 
-The Individual provider shares the international inference endpoint and `QWEN_TOKEN_PLAN_API_KEY` with the existing international provider, but exposes a narrower model catalog.
-
-Research found no documented API-key-authenticated endpoint that reports consumed or remaining quota, percentages, or reset times. Independent probing of eight likely usage/quota paths on `token-plan.ap-southeast-1.maas.aliyuncs.com` returned `404`, and successful inference responses did not include quota or rate-limit headers. Qwen's client can recognize an exhausted-quota error, but that provides no usage percentage or reset timestamp.
+Pi 1.6.0 moved the gateways to `token-plan.maas.qwencloudapi.com` (international) and `token-plan.maas.qianwenaiapi.com` (China). QwenCloud's Token Plan usage documentation still directs users exclusively to the web console (`Analytics > Token Plan`), and no `sk-sp-` API-key-authenticated usage endpoint or quota response header is documented. Alibaba's official Bailian CLI implements `bl usage token-plan --output json`, which reports per-window quota percentages and reset times, but that command requires separate Bailian Console authentication rather than Pi's Token Plan inference key.
 
 Do not estimate account-wide quota from requests observed by this extension: other clients and sessions would make that value incomplete and misleading.
 
-**Recheck when:** Alibaba Model Studio documents a Token Plan usage endpoint, adds quota headers to inference responses, or exposes a key-authenticated portal API.
+**Recheck when:** QwenCloud / Alibaba Model Studio documents a first-party `sk-sp-` key-authenticated Token Plan usage endpoint or adds quota headers to inference responses, or if we explicitly decide to support a separate Console-authenticated CLI path.
+
+Sources: [QwenCloud Token Plan usage and quota](https://docs.qwencloud.com/token-plan/token-plan-usage-quota), [Bailian CLI `usage token-plan` command](https://github.com/modelstudioai/cli/blob/main/packages/commands/src/commands/usage/token-plan.ts), [Alibaba Model Studio CLI auth docs](https://help.aliyun.com/en/model-studio/cli/installation).
 
 ## Baseten
 
@@ -76,11 +77,9 @@ Sources: [Pi classifier models](https://github.com/earendil-works/pi/blob/v1.3.0
 
 ### Xiaomi MiMo Token Plan
 
-**Status:** Blocked — no documented key-authenticated account-usage endpoint found in the reviewed documentation as of 2026-10-20.
+**Status:** Superseded as of 2026-12-24 — Xiaomi published key-authenticated Finance endpoints and support has been added (fixture-tested); see the [Pi 1.11.0 provider audit](#pi-1110-provider-audit-2026-12-24) below.
 
-Xiaomi's official documentation describes fixed monthly/annual Token Plan Credits and says current plan usage is available through the Token Plan progress bar/console. Its published API reference lists inference, rate-limit, and model endpoints, but no API-key-authenticated endpoint for remaining/used plan credits or reset time was found. Do not scrape the console or invent usage from requests observed by Pi. Revisit if Xiaomi publishes an authorized account-usage API.
-
-Sources: [Xiaomi Token Plan pricing and quota](https://mimo.mi.com/docs/en-US/price/token-plan), [Xiaomi Token Plan usage FAQ](https://mimo.mi.com/static/docs/quick-start/faq/token-plan/Usage&Quota.md), [Token Plan console](https://platform.xiaomimimo.com/token-plan), [published API reference](https://mimo.mi.com/llms.txt), [Pi provider authentication](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/providers.md).
+Previous audit (2026-10-20): no API-key-authenticated endpoint for remaining/used plan credits or reset time was published at that time.
 
 ### GitHub Copilot metrics
 
@@ -89,6 +88,78 @@ Sources: [Xiaomi Token Plan pricing and quota](https://mimo.mi.com/docs/en-US/pr
 GitHub's documented Copilot usage-metrics API returns organization or enterprise reports. The policy must be enabled for the enterprise, and access requires the relevant enterprise/org reporting permissions; the API is not a personal subscription balance or remaining-quota endpoint. Pi resolves a user's Copilot sign-in/token, which does not establish those administrator permissions or an organization context. Supporting enterprise reports would need a separate, explicitly configured admin credential and scope, and would still not provide a user's current personal quota.
 
 Source: [GitHub Copilot usage metrics API](https://docs.github.com/en/rest/copilot/copilot-usage-metrics).
+
+## Pi 1.11.0 provider audit (2026-12-24)
+
+Comparing `getBuiltinProviders()` in `pi-ai` 1.5.2 (43 providers) and 1.11.0 (44 providers) found one newly added provider ID, `google-ai-ultra` (added in Pi 1.9.0; registered separately from `builtinProviders()` because Google approves each app's OAuth client individually), and gateway host updates for the four `qwen-token-plan*` providers (Pi 1.6.0). All 15 currently supported providers kept their default inference hosts unchanged.
+
+Re-auditing the unsupported providers in Pi 1.11.0 led to adding support for **Mistral**, **OpenCode Go**, **Radius**, and **Xiaomi MiMo** (pay-as-you-go + three Token Plan regions), leaving **Together AI** as a follow-up candidate.
+
+### Providers added in the Pi 1.11.0 cycle
+
+#### Mistral (`mistral`) — live-verified
+
+**Status:** Supported as of 2026-12-24 (live redacted test completed).
+
+A live redacted test with a standard `MISTRAL_API_KEY` resolved through Pi's `mistral` provider returned HTTP `200` on `GET /v1/billing/subscription`, `GET /v1/billing/budget`, and `GET /v1/billing/spending-limits/me` using `Authorization: Bearer` alone (no `DashboardContextAuth` header required). The live responses confirmed native JSON numbers and booleans (unlike the stringified doc examples), an `included` boolean on `api_budget`, and that `subscription.payg_enabled` reports API pay-as-you-go status while `api_budget.payg_enabled` stays `false` (Mistral documents it as meaningful only for Vibe).
+
+The extension reads `api_budget` exclusively (never `vibe_budget`, because third-party harnesses consume API usage) plus any applicable `api`/`all` spending limits from `spending-limits/me` (requiring a single `api_keys` entry before reading key-level limits so another key's limit is never attributed). Pay-as-you-go accounts with no included API allowance and no spending limit render a neutral status notice rather than a fabricated percentage. Mistral's Enterprise-only Admin API (`GET /v1/admin/usage`) is not used.
+
+**Recheck when:** Mistral publishes a key-authenticated prepaid credit-balance endpoint for pay-as-you-go accounts or graduates the Beta Billing endpoints.
+
+Sources: [Mistral Beta Billing API](https://docs.mistral.ai/api/endpoint/beta/billing.md), [Mistral Admin API usage metrics](https://docs.mistral.ai/admin/admin-api/usage-metrics.md).
+
+#### OpenCode Go (`opencode-go`) — fixture-tested
+
+**Status:** Supported as of 2026-12-24 (implemented from documented first-party schema; fixture-tested, live redacted verification pending).
+
+OpenCode documents `GET https://opencode.ai/inference/go/v1/usage` with `Authorization: Bearer <token>` using Pi's existing `OPENCODE_API_KEY`. The response exposes three quota windows (`rolling` 5-hour, `weekly`, and `monthly`), each with `status`, `percent` (`0`–`100`), and `resetsAt` (ISO 8601). The extension renders all three windows via an optional `monthly` quota lane on `UsageData`. Keys without an active Go subscription receive HTTP `403` with `error.type === "EntitlementError"`, rendered as a neutral notice because Pi shares `OPENCODE_API_KEY` with pay-per-use OpenCode Zen (`opencode`). Route detection is scoped strictly to `opencode-go` so Zen models on `opencode.ai` never display Go quota.
+
+Source: [OpenCode Go usage documentation](https://opencode.ai/docs/console/go/#usage).
+
+#### Radius (`radius`) — fixture-tested
+
+**Status:** Supported as of 2026-12-24 (implemented from public OpenAPI 3.1 specification; fixture-tested, live redacted verification pending for OAuth and `RADIUS_API_KEY` scopes).
+
+Radius publishes its OpenAPI 3.1 schema at `https://radius.pi.dev/v1/openapi.json`, documenting `GET /v1/context`, `GET /v1/organizations/{organizationId}/billing`, and `GET /v1/organizations/{organizationId}/billing/membership` under `x-radius-auth` (`type: "bearer"`, `scopes: ["gateway"]`, `roles: ["owner", "admin", "member"]`). When `actor.principal_id` matches an active membership seat, the extension renders a monthly USD quota bar and reset time alongside the organization's pay-as-you-go balance and current-month/lifetime spend; pay-as-you-go and service accounts render balance and spend without a fabricated percentage.
+
+**Security:** Pi 1.11.0 binds Radius OAuth credentials to their configured gateway origin (`PI_RADIUS_GATEWAY`). This extension fixes Radius usage requests to `https://radius.pi.dev` (no env endpoint override) and skips non-`radius.pi.dev` routes so a credential issued for one gateway is never sent to another origin.
+
+Sources: [Radius OpenAPI 3.1 specification](https://radius.pi.dev/v1/openapi.json), [Radius Membership docs](https://radius.earendil.com/radius-docs/membership.md), [Radius Service accounts and API keys](https://radius.earendil.com/radius-docs/service-accounts.md).
+
+#### Xiaomi MiMo (`xiaomi`) and Xiaomi MiMo Token Plan (`xiaomi-token-plan-cn`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-sgp`) — fixture-tested
+
+**Status:** Supported as of 2026-12-24 (implemented from documented Finance schemas; fixture-tested, live redacted verification pending for `sk-`, personal `tp-`, and Team `ttp-` keys across regions).
+
+Since the 2026-10-20 audit, Xiaomi published key-authenticated Finance endpoints supporting `Authorization: Bearer <key>`:
+
+- Pay-as-you-go (`xiaomi`, `XIAOMI_API_KEY` `sk-`): `GET https://api.xiaomimimo.com/v1/platform/balance` returns `is_available` and `balance_infos[]` (`currency`, `cash_balance`, `gift_balance`, `frozen_balance`, `credit_limit`, `credit_available`, `total_available`).
+- Token Plan (`xiaomi-token-plan-{cn,ams,sgp}`, personal `tp-` key): `GET https://token-plan-{cn,ams,sgp}.xiaomimimo.com/v1/platform/token_plan` returns `period` (`start_at`, `end_at` in UTC `YYYY-MM-DD HH:mm:ss`) and `quota` (`total_credits`, `used_credits`, `remaining_credits`). Team Edition `ttp-` key support on `/v1/platform/token_plan` is not yet documented.
+
+Sources: [Xiaomi Query Account Balance](https://mimo.mi.com/docs/en-US/api/asset/balance-get.md), [Xiaomi Query Token Plan Credits](https://mimo.mi.com/docs/en-US/api/asset/credits-get.md).
+
+### Follow-up candidate
+
+#### Together AI (`together`)
+
+**Status:** Follow-up — documented OpenAPI 3.1 current-month project spend endpoint, with caveats to verify first.
+
+Together documents `GET https://api.together.ai/v1/billing/usage` authenticated with a project API key (`tgp_v1_`, the inference key Pi uses via `TOGETHER_API_KEY`), returning paginated UTC daily or hourly line items with USD `cost` values (organization-wide `GET /v1/org/billing/usage` requires a separate non-inference `tgo_v1_` key). Baseten and Fireworks establish precedent for reporting current-month spend without a balance API.
+
+**Caveats to verify before implementing:** Results cover only the key's project (excluding other projects and unattributed org charges); daily granularity covers finalized days through yesterday UTC while hourly granularity covers through the last completed hour at ~24x row volume; responses are cursor-paginated (`next_cursor`) and must be bounded; and the OpenAPI spec lists HTTP `404` when the endpoint is not enabled for an organization.
+
+Sources: [Together Get project billing usage](https://docs.together.ai/reference/billing-usage.md), [Together Manage API keys](https://docs.together.ai/docs/administration/api-keys.md).
+
+### Blocked or unsuitable providers reviewed for Pi 1.11.0
+
+- **Google AI Ultra (`google-ai-ultra`):** Newly added in Pi 1.9.0 as a fixed 30-day pilot (through 2027-01-09) using `POST /v1beta/interactions:createPerUserQuota` with scope `generative-language.peruserquota`. Google's official FAQ states *"A usage meter is coming soon"*, and the `generativelanguage.googleapis.com` `v1beta` discovery document exposes no quota/usage endpoint; quota exhaustion is reported only via HTTP `429` error bodies. Recheck when Google publishes a documented usage endpoint. Sources: [Google AI Ultra in coding agents](https://aistudio.google.com/docs/google-ai-plan-in-other-apps.md), [Google AI Ultra pilot guide](https://aistudio.google.com/learn/use-google-ai-ultra-in-coding-tools.md).
+- **OpenCode Zen (`opencode`):** Prepaid pay-per-use Console balance has no documented balance endpoint in OpenCode Console API v2. `GET https://opencode.ai/console/api/v2/usage/export` exports workspace-wide CSV (`7d`/`30d`/`90d`) and requires `usage:read` plus an owner or admin role (regular member keys return `403`). Recheck if OpenCode adds a credit-balance or member-accessible JSON spend endpoint. Sources: [OpenCode Console Public API](https://opencode.ai/console/api/v2/llms.txt), [OpenCode Usage export API](https://opencode.ai/docs/console/api/usage-export/).
+- **OpenAI (`openai`):** Sign in with ChatGPT (`openai` OAuth) requests an access token scoped to `resource: https://api.openai.com/v1` (`chatgpt.tokens.use.direct`) and has no documented first-party quota endpoint on `api.openai.com` (unlike `openai-codex` on `chatgpt.com`). OpenAI's `/v1/organization/costs` requires a separate organization Admin API key rather than an inference key.
+- **Groq (`groq`) & Cerebras (`cerebras`):** Neither API reference documents an account balance, credit, or billing-spend endpoint (Cerebras `/metrics` returns Prometheus operational metrics for dedicated endpoints). Sources: [Groq API reference](https://console.groq.com/docs/api-reference), [Cerebras docs index](https://inference-docs.cerebras.ai/llms.txt).
+- **Hugging Face (`huggingface`):** `GET /api/organizations/{name}/billing/usage/inference` is Enterprise-plan-only and requires an organization name and billing-read permission; no personal PRO credit-balance endpoint is documented for `HF_TOKEN`. Source: [Hugging Face Inference Providers pricing and billing](https://huggingface.co/docs/inference-providers/en/pricing).
+- **Cloudflare AI Gateway & Workers AI (`cloudflare-ai-gateway`, `cloudflare-workers-ai`):** Unified Billing credits are shown in the dashboard with no documented balance API; the GraphQL Analytics API (`aiGatewayRequestsAdaptiveGroups`) requires `Account Analytics Read` permission and explicitly documents that cost is a sampled token-based estimate rather than authoritative billing state. Sources: [Cloudflare AI Gateway Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/index.md), [Cloudflare AI Gateway Analytics](https://developers.cloudflare.com/ai-gateway/observability/analytics/index.md).
+- **NVIDIA NIM (`nvidia`) & Ant Ling (`ant-ling`):** No documented key-authenticated balance, quota, or billing-spend endpoint found.
+- **Cloud-platform and previously audited providers:** `amazon-bedrock`, `azure`, `google`, `google-vertex`, `meta`, `github-copilot`, and `typesafe` remain unsuitable or blocked for the reasons documented above (cloud billing IAM separation or no documented first-party account-usage API).
 
 ## Acceptance criteria for a new provider
 

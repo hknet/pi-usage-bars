@@ -13,11 +13,16 @@ import {
   extractFireworksSpendFromPayload,
   extractKimiUsageFromPayload,
   extractMiniMaxUsageFromPayload,
+  extractMistralBillingFromPayloads,
   extractMoonshotBalanceFromPayload,
+  extractOpenCodeGoUsageFromPayload,
   extractOpenRouterUsageFromPayloads,
+  extractRadiusUsageFromPayloads,
   extractUsageFromPayload,
   extractVercelCreditsFromPayload,
   extractXaiBillingFromPayloads,
+  extractXiaomiBalanceFromPayload,
+  extractXiaomiTokenPlanFromPayload,
   extractZaiUsageFromPayload,
   fetchAllUsages,
   fetchClaudeUsage,
@@ -28,10 +33,15 @@ import {
   fetchFireworksUsage,
   fetchKimiUsage,
   fetchMiniMaxUsage,
+  fetchMistralUsage,
   fetchMoonshotBalance,
+  fetchOpenCodeGoUsage,
   fetchOpenRouterUsage,
+  fetchRadiusUsage,
   fetchVercelCredits,
   fetchXaiUsage,
+  fetchXiaomiBalance,
+  fetchXiaomiTokenPlanUsage,
   fetchZaiUsage,
   formatDuration,
   formatPercent,
@@ -94,6 +104,13 @@ const endpoints: UsageEndpoints = {
   fireworksApi: "https://api.fireworks.test/v1",
   fireworksAccountId: undefined,
   xaiManagementApi: "https://management-api.xai.test",
+  mistralApi: "https://api.mistral.test",
+  openCodeGo: "https://opencode.test/inference/go/v1/usage",
+  radiusApi: "https://radius.test",
+  xiaomiBalance: "https://api.xiaomimimo.test/v1/platform/balance",
+  xiaomiTokenPlanCn: "https://token-plan-cn.xiaomimimo.test/v1/platform/token_plan",
+  xiaomiTokenPlanAms: "https://token-plan-ams.xiaomimimo.test/v1/platform/token_plan",
+  xiaomiTokenPlanSgp: "https://token-plan-sgp.xiaomimimo.test/v1/platform/token_plan",
 };
 
 describe("formatting and parsing", () => {
@@ -137,6 +154,7 @@ describe("formatting and parsing", () => {
     expect(formatQuota({ used: 512, limit: 2048 }, true)).toBe("512/2,048");
     expect(formatQuota({ used: 1_250_000, limit: 4_000_000 }, true)).toBe("1.3M/4M");
     expect(formatQuota({ used: 3, limit: 10, unit: "credits" })).toBe("3 credits / 10 credits");
+    expect(formatQuota({ used: 1_000_000_000, limit: 4_100_000_000, unit: "credits" }, true)).toBe("1B/4.1B credits");
     expect(colorForPercent(69)).toBe("success");
     expect(colorForPercent(70)).toBe("warning");
     expect(colorForPercent(90)).toBe("error");
@@ -177,10 +195,19 @@ describe("current Pi provider compatibility", () => {
     expect(detectProvider({ provider: "vercel-ai-gateway" })).toBe("vercel");
     expect(detectProvider({ provider: "fireworks" })).toBe("fireworks");
     expect(detectProvider({ provider: "xai" })).toBe("xai");
+    expect(detectProvider({ provider: "mistral" })).toBe("mistral");
+    expect(detectProvider({ provider: "opencode-go" })).toBe("opencode-go");
+    expect(detectProvider({ provider: "radius" })).toBe("radius");
+    expect(detectProvider({ provider: "xiaomi" })).toBe("xiaomi");
+    expect(detectProvider({ provider: "xiaomi-token-plan-cn" })).toBe("xiaomi-token-plan-cn");
+    expect(detectProvider({ provider: "xiaomi-token-plan-ams" })).toBe("xiaomi-token-plan-ams");
+    expect(detectProvider({ provider: "xiaomi-token-plan-sgp" })).toBe("xiaomi-token-plan-sgp");
+    expect(detectProvider({ provider: "opencode", baseUrl: "https://opencode.ai/inference/openai/v1" })).toBeNull();
+    expect(detectProvider({ provider: "radius", baseUrl: "https://custom-radius.example.com/v1" })).toBeNull();
     expect(detectProvider({ provider: "google-gemini-cli" })).toBeNull();
     expect(detectProvider({ provider: "google-antigravity" })).toBeNull();
     expect(detectProvider({ provider: "typesafe" })).toBeNull();
-    expect(detectProvider({ provider: "xiaomi-token-plan-cn" })).toBeNull();
+    expect(detectProvider({ provider: "google-ai-ultra" })).toBeNull();
   });
 
   it("detects every built-in Pi model of a supported provider on its default route", () => {
@@ -200,6 +227,13 @@ describe("current Pi provider compatibility", () => {
       "vercel-ai-gateway",
       "fireworks",
       "xai",
+      "mistral",
+      "opencode-go",
+      "radius",
+      "xiaomi",
+      "xiaomi-token-plan-cn",
+      "xiaomi-token-plan-ams",
+      "xiaomi-token-plan-sgp",
     ] as const;
     const builtin = getBuiltinProviders() as readonly string[];
     for (const providerId of supported) {
@@ -268,6 +302,13 @@ describe("current Pi provider compatibility", () => {
     expect(providerToPiProviderId("vercel")).toBe("vercel-ai-gateway");
     expect(providerToPiProviderId("fireworks")).toBe("fireworks");
     expect(providerToPiProviderId("xai")).toBe("pi-usage-bars-xai-management");
+    expect(providerToPiProviderId("mistral")).toBe("mistral");
+    expect(providerToPiProviderId("opencode-go")).toBe("opencode-go");
+    expect(providerToPiProviderId("radius")).toBe("radius");
+    expect(providerToPiProviderId("xiaomi")).toBe("xiaomi");
+    expect(providerToPiProviderId("xiaomi-token-plan-cn")).toBe("xiaomi-token-plan-cn");
+    expect(providerToPiProviderId("xiaomi-token-plan-ams")).toBe("xiaomi-token-plan-ams");
+    expect(providerToPiProviderId("xiaomi-token-plan-sgp")).toBe("xiaomi-token-plan-sgp");
   });
 
   it("resolves global and China endpoint overrides", () => {
@@ -289,6 +330,13 @@ describe("current Pi provider compatibility", () => {
       PI_FIREWORKS_API_ENDPOINT: "https://fireworks.example/v1",
       PI_FIREWORKS_ACCOUNT_ID: "my-account",
       PI_XAI_MANAGEMENT_API_ENDPOINT: "https://management.xai.example",
+      PI_MISTRAL_API_ENDPOINT: "https://mistral.example",
+      PI_OPENCODE_GO_USAGE_ENDPOINT: "https://opencode.example/go/usage",
+      PI_RADIUS_GATEWAY: "https://evil-radius.example",
+      PI_XIAOMI_BALANCE_ENDPOINT: "https://xiaomi.example/balance",
+      PI_XIAOMI_TOKEN_PLAN_CN_USAGE_ENDPOINT: "https://xiaomi-cn.example/token_plan",
+      PI_XIAOMI_TOKEN_PLAN_AMS_USAGE_ENDPOINT: "https://xiaomi-ams.example/token_plan",
+      PI_XIAOMI_TOKEN_PLAN_SGP_USAGE_ENDPOINT: "https://xiaomi-sgp.example/token_plan",
     } as NodeJS.ProcessEnv)).toEqual({
       zai: "https://global.example/usage",
       zaiCn: "https://cn.example/usage",
@@ -307,6 +355,13 @@ describe("current Pi provider compatibility", () => {
       fireworksApi: "https://fireworks.example/v1",
       fireworksAccountId: "my-account",
       xaiManagementApi: "https://management.xai.example",
+      mistralApi: "https://mistral.example",
+      openCodeGo: "https://opencode.example/go/usage",
+      radiusApi: "https://radius.pi.dev",
+      xiaomiBalance: "https://xiaomi.example/balance",
+      xiaomiTokenPlanCn: "https://xiaomi-cn.example/token_plan",
+      xiaomiTokenPlanAms: "https://xiaomi-ams.example/token_plan",
+      xiaomiTokenPlanSgp: "https://xiaomi-sgp.example/token_plan",
     });
   });
 });
@@ -928,6 +983,352 @@ describe("provider fetchers", () => {
     await fetchZaiUsage("global", "zai", { endpoints, fetchFn });
     await fetchZaiUsage("china", "zai-cn", { endpoints, fetchFn });
     expect(urls).toEqual([endpoints.zai, endpoints.zaiCn]);
+  });
+
+  it("fetches Mistral included API budget without confusing it with vibe_budget", async () => {
+    const now = Date.parse("2026-12-24T00:00:00.000Z");
+    const urls: string[] = [];
+    const usage = await fetchMistralUsage("mistral-key", {
+      endpoints,
+      nowMs: now,
+      fetchFn: async (url, init) => {
+        urls.push(url);
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer mistral-key" });
+        if (url.endsWith("/budget")) {
+          return jsonResponse(200, {
+            vibe_budget: { initial_budget: 20, usage_percentage: 90, included: true, currency: "EUR" },
+            api_budget: {
+              initial_budget: 300,
+              usage_percentage: 42.5,
+              included: true,
+              currency: "EUR",
+              reset_at: "2027-01-01T00:00:00Z",
+              windows: [{
+                name: "month",
+                amount: 300,
+                used: 127.5,
+                usage_percentage: 42.5,
+                included: true,
+                resets_at: "2027-01-01T00:00:00Z",
+              }],
+            },
+          });
+        }
+        if (url.endsWith("/spending-limits/me")) {
+          return jsonResponse(200, {
+            user: { exempt: false, limits: [] },
+            api_keys: [],
+            blocked: { api: null, vibe: null },
+          });
+        }
+        return jsonResponse(200, { plan_name: "TEAM", payg_enabled: true, enterprise: false });
+      },
+    });
+    expect(usage).toMatchObject({
+      session: 42.5,
+      weeklyHidden: true,
+      sessionLabel: "API month",
+      sessionQuota: { used: 127.5, limit: 300, unit: "EUR" },
+      sessionResetsIn: "8d",
+    });
+    expect(urls.sort()).toEqual([
+      "https://api.mistral.test/v1/billing/budget",
+      "https://api.mistral.test/v1/billing/spending-limits/me",
+      "https://api.mistral.test/v1/billing/subscription",
+    ]);
+  });
+
+  it("renders Mistral PAYG-only accounts neutrally and handles limits, blocks, and partial failures", async () => {
+    const now = Date.parse("2026-12-24T00:00:00.000Z");
+    const paygOnly = extractMistralBillingFromPayloads(
+      {
+        vibe_budget: { initial_budget: 8.5, usage_percentage: 0, included: true, currency: "EUR" },
+        api_budget: { initial_budget: 0, usage_percentage: 0, included: false, payg_enabled: false, currency: "EUR" },
+      },
+      { user: { exempt: false, limits: [] }, api_keys: [], blocked: { api: null, vibe: null } },
+      { plan_name: "FREE", payg_enabled: true, vibe_payg_enabled: false, enterprise: false },
+      now,
+    );
+    expect(paygOnly).toMatchObject({
+      quotaHidden: true,
+      notice: "Pay-as-you-go · no API budget or spending limit configured",
+    });
+
+    const freeNoPayg = extractMistralBillingFromPayloads(
+      { api_budget: { initial_budget: 0, included: false, currency: "EUR" } },
+      { user: { exempt: false, limits: [] }, api_keys: [], blocked: { api: null, vibe: null } },
+      { plan_name: "FREE", payg_enabled: false },
+      now,
+    );
+    expect(freeNoPayg).toMatchObject({
+      quotaHidden: true,
+      notice: "No included API allowance · enable pay-as-you-go or upgrade in the Mistral console",
+    });
+
+    // Spending limit applies when a single key entry covers API; Vibe-only limits are ignored.
+    const withLimit = extractMistralBillingFromPayloads(
+      { api_budget: { initial_budget: 0, included: false, currency: "EUR" } },
+      {
+        user: { exempt: false, limits: [{ product: "vibe", amount: 10, used: 9, currency: "EUR" }] },
+        api_keys: [{
+          api_key_id: "key-1",
+          limits: [{ product: "api", amount: 100, used: 42.5, currency: "EUR", resets_at: "2026-12-26T00:00:00Z" }],
+        }],
+        blocked: { api: { reason: "spend_limit_reached" }, vibe: null },
+      },
+      { plan_name: "FREE", payg_enabled: true },
+      now,
+    );
+    expect(withLimit).toMatchObject({
+      session: 42.5,
+      weeklyHidden: true,
+      sessionLabel: "Spend cap",
+      sessionQuota: { used: 42.5, limit: 100, unit: "EUR" },
+      sessionResetsIn: "2d",
+      warning: "API requests are currently blocked by a spending limit",
+    });
+
+    // Multiple api_keys entries must not be attributed to the active key.
+    const ambiguousKeys = extractMistralBillingFromPayloads(
+      { api_budget: { initial_budget: 0, included: false, currency: "EUR" } },
+      {
+        user: { exempt: false, limits: [] },
+        api_keys: [
+          { api_key_id: "k1", limits: [{ product: "api", amount: 50, used: 25, currency: "EUR" }] },
+          { api_key_id: "k2", limits: [{ product: "api", amount: 50, used: 40, currency: "EUR" }] },
+        ],
+        blocked: { api: null, vibe: null },
+      },
+      { plan_name: "FREE", payg_enabled: true },
+      now,
+    );
+    expect(ambiguousKeys?.quotaHidden).toBeTrue();
+
+    // Documented HTTP 403 on /v1/billing/budget does not raise a warning when other endpoints succeed.
+    const noSeat = await fetchMistralUsage("mistral-key", {
+      endpoints,
+      fetchFn: async (url) => {
+        if (url.endsWith("/budget")) return jsonResponse(403, {});
+        if (url.endsWith("/spending-limits/me")) return jsonResponse(200, { user: null, api_keys: [], blocked: { api: null } });
+        return jsonResponse(200, { plan_name: "FREE", payg_enabled: true });
+      },
+    });
+    expect(noSeat.warning).toBeUndefined();
+    expect(noSeat.notice).toContain("Pay-as-you-go");
+
+    // Unavailable budget (503) must not be presented as confirmed PAYG-only status.
+    const budgetDown = await fetchMistralUsage("mistral-key", {
+      endpoints,
+      fetchFn: async (url) => {
+        if (url.endsWith("/budget")) return jsonResponse(503, {});
+        if (url.endsWith("/spending-limits/me")) return jsonResponse(200, { user: null, api_keys: [], blocked: { api: null } });
+        return jsonResponse(200, { plan_name: "PRO", payg_enabled: true });
+      },
+    });
+    expect(budgetDown.error).toBe("budget: HTTP 503");
+    expect(budgetDown.notice).toBeUndefined();
+
+    const partial = await fetchMistralUsage("mistral-key", {
+      endpoints,
+      fetchFn: async (url) => {
+        if (url.endsWith("/subscription")) return jsonResponse(503, {});
+        if (url.endsWith("/budget")) return jsonResponse(200, { api_budget: { initial_budget: 0, included: false } });
+        return jsonResponse(200, { user: null, api_keys: [], blocked: { api: null } });
+      },
+    });
+    expect(partial.warning).toBe("subscription unavailable (HTTP 503)");
+    expect((await fetchMistralUsage("bad", { endpoints, fetchFn: async () => jsonResponse(401, {}) })).error).toBe("HTTP 401");
+  });
+
+  it("parses and fetches OpenCode Go three-window quota and EntitlementError", async () => {
+    const now = Date.parse("2026-11-21T10:00:00.000Z");
+    const payload = {
+      usage: {
+        rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+        weekly: { status: "rate-limited", percent: 100, resetsAt: "2026-11-23T00:00:00.000Z" },
+        monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
+      },
+    };
+    expect(extractOpenCodeGoUsageFromPayload(payload, now)).toMatchObject({
+      session: 30,
+      weekly: 100,
+      monthly: 50,
+      sessionLabel: "5-hour",
+      weeklyLabel: "Weekly",
+      monthlyLabel: "Monthly",
+      sessionResetsIn: "5h",
+      weeklyResetsIn: "1d 14h",
+      monthlyResetsIn: "9d 14h",
+    });
+
+    const fetched = await fetchOpenCodeGoUsage("oc-key", {
+      endpoints,
+      nowMs: now,
+      fetchFn: async (url, init) => {
+        expect(url).toBe(endpoints.openCodeGo);
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer oc-key" });
+        return jsonResponse(200, payload);
+      },
+    });
+    expect(fetched).toMatchObject({ session: 30, weekly: 100, monthly: 50 });
+
+    const notEntitled = await fetchOpenCodeGoUsage("zen-only-key", {
+      endpoints,
+      fetchFn: async () => jsonResponse(403, {
+        type: "error",
+        error: { type: "EntitlementError", message: "OpenCode Go subscription required." },
+      }),
+    });
+    expect(notEntitled).toMatchObject({
+      quotaHidden: true,
+      notice: "No active OpenCode Go subscription",
+    });
+    expect(notEntitled.error).toBeUndefined();
+    expect((await fetchOpenCodeGoUsage("bad", { endpoints, fetchFn: async () => jsonResponse(401, {}) })).error)
+      .toBe("HTTP 401");
+  });
+
+  it("fetches Radius membership quota and pay-as-you-go balance via context discovery", async () => {
+    const now = Date.parse("2026-12-24T00:00:00.000Z");
+    const urls: string[] = [];
+    const usage = await fetchRadiusUsage("radius-token", {
+      endpoints,
+      nowMs: now,
+      fetchFn: async (url, init) => {
+        urls.push(url);
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer radius-token" });
+        if (url.endsWith("/v1/context")) {
+          return jsonResponse(200, {
+            ok: true,
+            actor: { principal_id: "usr_1", principal_kind: "user", features: [] },
+            organization: { id: "org_1", name: "Personal", role: "owner" },
+            scopes: ["gateway"],
+          });
+        }
+        if (url.endsWith("/billing")) {
+          return jsonResponse(200, {
+            ok: true,
+            currency: "USD",
+            balance: { credit_balance: 50, reserved: 2.5, available: 47.5, updated_at: null },
+            current_period: { actual_charged: 12.25 },
+            all_time: { actual_charged: 100 },
+          });
+        }
+        return jsonResponse(200, {
+          ok: true,
+          currency: "USD",
+          tiers: [{ id: "pro", label: "Pro", monthly_price: 35, monthly_allowance: 42 }],
+          membership: {
+            id: "mem_1",
+            status: "active",
+            current_period_start: "2026-12-01T00:00:00Z",
+            current_period_end: "2027-01-01T00:00:00Z",
+            cancel_at_period_end: false,
+          },
+          seats: [{ principal_id: "usr_1", tier: "pro", used: 21 }],
+        });
+      },
+    });
+    expect(urls).toEqual([
+      "https://radius.test/v1/context",
+      "https://radius.test/v1/organizations/org_1/billing",
+      "https://radius.test/v1/organizations/org_1/billing/membership",
+    ]);
+    expect(usage).toMatchObject({
+      session: 50,
+      weeklyHidden: true,
+      quotaHidden: false,
+      sessionLabel: "Monthly",
+      sessionQuota: { used: 21, limit: 42, unit: "USD" },
+      sessionResetsIn: "8d",
+      accountBalance: { amount: 47.5, unit: "USD", label: "Balance" },
+      accountBalanceDetails: [
+        { amount: 50, unit: "USD", label: "Credit balance" },
+        { amount: 2.5, unit: "USD", label: "Reserved" },
+      ],
+      accountSpend: { unit: "USD", monthly: 12.25, lifetime: 100 },
+    });
+
+    const payg = extractRadiusUsageFromPayloads(
+      { currency: "USD", balance: { credit_balance: 0, reserved: 0, available: 0 }, current_period: { actual_charged: 5 } },
+      { currency: "USD", membership: null, seats: [], tiers: [] },
+      "svc_1",
+      now,
+    );
+    expect(payg).toMatchObject({
+      quotaHidden: true,
+      accountBalance: { amount: 0, unit: "USD", label: "Balance" },
+      accountSpend: { unit: "USD", monthly: 5 },
+      warning: "Balance exhausted; inference requests may be rejected",
+    });
+  });
+
+  it("parses and fetches Xiaomi MiMo pay-as-you-go balance and regional Token Plan credits", async () => {
+    const balancePayload = {
+      object: "balance",
+      is_available: true,
+      balance_infos: [{
+        currency: "USD",
+        cash_balance: "10.00",
+        gift_balance: "2.50",
+        frozen_balance: "0.00",
+        credit_limit: "0.00",
+        credit_available: "0.00",
+        total_available: "12.50",
+      }],
+    };
+    expect(extractXiaomiBalanceFromPayload(balancePayload)).toMatchObject({
+      quotaHidden: true,
+      accountBalance: { amount: 12.5, unit: "USD", label: "Available balance" },
+      accountBalanceDetails: [
+        { amount: 10, unit: "USD", label: "Cash" },
+        { amount: 2.5, unit: "USD", label: "Bonus" },
+      ],
+    });
+    expect(extractXiaomiBalanceFromPayload({
+      is_available: false,
+      balance_infos: [{ currency: "CNY", total_available: "0.00" }],
+    })?.warning).toContain("not currently available");
+
+    const fetchedBalance = await fetchXiaomiBalance("sk-mimo", {
+      endpoints,
+      fetchFn: async (url, init) => {
+        expect(url).toBe(endpoints.xiaomiBalance);
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer sk-mimo" });
+        return jsonResponse(200, balancePayload);
+      },
+    });
+    expect(fetchedBalance.accountBalance?.amount).toBe(12.5);
+
+    const now = Date.parse("2026-10-15T12:00:00.000Z");
+    const planPayload = {
+      object: "token_plan",
+      plan_code: "lite_monthly",
+      period: { start_at: "2026-10-01 00:00:00", end_at: "2026-11-01 00:00:00" },
+      quota: { total_credits: 4_100_000_000, used_credits: 1_025_000_000, remaining_credits: 3_075_000_000 },
+      auto_renew: true,
+    };
+    expect(extractXiaomiTokenPlanFromPayload(planPayload, now)).toMatchObject({
+      session: 25,
+      weeklyHidden: true,
+      sessionLabel: "Period",
+      sessionQuota: { used: 1_025_000_000, limit: 4_100_000_000, unit: "credits" },
+      sessionResetsIn: "16d 12h",
+    });
+
+    const urls: string[] = [];
+    const fetchFn: FetchLike = async (url) => {
+      urls.push(url);
+      return jsonResponse(200, planPayload);
+    };
+    await fetchXiaomiTokenPlanUsage("tp-cn", "xiaomi-token-plan-cn", { endpoints, fetchFn, nowMs: now });
+    await fetchXiaomiTokenPlanUsage("tp-ams", "xiaomi-token-plan-ams", { endpoints, fetchFn, nowMs: now });
+    await fetchXiaomiTokenPlanUsage("tp-sgp", "xiaomi-token-plan-sgp", { endpoints, fetchFn, nowMs: now });
+    expect(urls).toEqual([
+      endpoints.xiaomiTokenPlanCn,
+      endpoints.xiaomiTokenPlanAms,
+      endpoints.xiaomiTokenPlanSgp,
+    ]);
   });
 
   it("cancels requests through an external signal", async () => {

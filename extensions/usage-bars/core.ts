@@ -17,7 +17,14 @@ export type ProviderKey =
   | "baseten"
   | "vercel"
   | "fireworks"
-  | "xai";
+  | "xai"
+  | "mistral"
+  | "opencode-go"
+  | "radius"
+  | "xiaomi"
+  | "xiaomi-token-plan-cn"
+  | "xiaomi-token-plan-ams"
+  | "xiaomi-token-plan-sgp";
 export type PiProviderId =
   | "openai-codex"
   | "anthropic"
@@ -33,7 +40,14 @@ export type PiProviderId =
   | "baseten"
   | "vercel-ai-gateway"
   | "fireworks"
-  | "pi-usage-bars-xai-management";
+  | "pi-usage-bars-xai-management"
+  | "mistral"
+  | "opencode-go"
+  | "radius"
+  | "xiaomi"
+  | "xiaomi-token-plan-cn"
+  | "xiaomi-token-plan-ams"
+  | "xiaomi-token-plan-sgp";
 
 export interface AccountBalance {
   amount: number;
@@ -60,8 +74,10 @@ export interface AccountQuota {
 export interface UsageData {
   session: number;
   weekly: number;
+  monthly?: number;
   sessionQuota?: AccountQuota;
   weeklyQuota?: AccountQuota;
+  monthlyQuota?: AccountQuota;
   quotaHidden?: boolean;
   accountBalance?: AccountBalance;
   accountBalanceDetails?: AccountBalance[];
@@ -69,12 +85,15 @@ export interface UsageData {
   accountSpend?: AccountSpend;
   sessionResetsIn?: string;
   weeklyResetsIn?: string;
+  monthlyResetsIn?: string;
   sessionResetsAt?: string;
   weeklyResetsAt?: string;
+  monthlyResetsAt?: string;
   extraSpend?: number;
   extraLimit?: number;
   sessionLabel?: string;
   weeklyLabel?: string;
+  monthlyLabel?: string;
   sessionHidden?: boolean;
   weeklyHidden?: boolean;
   notice?: string;
@@ -105,6 +124,13 @@ export interface UsageEndpoints {
   fireworksApi: string;
   fireworksAccountId?: string;
   xaiManagementApi: string;
+  mistralApi: string;
+  openCodeGo: string;
+  radiusApi: string;
+  xiaomiBalance: string;
+  xiaomiTokenPlanCn: string;
+  xiaomiTokenPlanAms: string;
+  xiaomiTokenPlanSgp: string;
 }
 
 export interface HeadersLike {
@@ -161,6 +187,7 @@ interface JsonRequestError {
   error: string;
   status: number | null;
   headers?: HeadersLike;
+  data?: unknown;
 }
 
 type JsonRequestResult = JsonRequestSuccess | JsonRequestError;
@@ -209,6 +236,13 @@ export const DEFAULT_BASETEN_USAGE_ENDPOINT = "https://api.baseten.co/v1/billing
 export const DEFAULT_VERCEL_CREDITS_ENDPOINT = "https://ai-gateway.vercel.sh/v1/credits";
 export const DEFAULT_FIREWORKS_API_ENDPOINT = "https://api.fireworks.ai/v1";
 export const DEFAULT_XAI_MANAGEMENT_API_ENDPOINT = "https://management-api.x.ai";
+export const DEFAULT_MISTRAL_API_ENDPOINT = "https://api.mistral.ai";
+export const DEFAULT_OPENCODE_GO_USAGE_ENDPOINT = "https://opencode.ai/inference/go/v1/usage";
+export const DEFAULT_RADIUS_API_ENDPOINT = "https://radius.pi.dev";
+export const DEFAULT_XIAOMI_BALANCE_ENDPOINT = "https://api.xiaomimimo.com/v1/platform/balance";
+export const DEFAULT_XIAOMI_TOKEN_PLAN_CN_USAGE_ENDPOINT = "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan";
+export const DEFAULT_XIAOMI_TOKEN_PLAN_AMS_USAGE_ENDPOINT = "https://token-plan-ams.xiaomimimo.com/v1/platform/token_plan";
+export const DEFAULT_XIAOMI_TOKEN_PLAN_SGP_USAGE_ENDPOINT = "https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan";
 export const XAI_MANAGEMENT_PROVIDER_ID = "pi-usage-bars-xai-management";
 
 export function resolveUsageEndpoints(env: NodeJS.ProcessEnv = process.env): UsageEndpoints {
@@ -235,6 +269,15 @@ export function resolveUsageEndpoints(env: NodeJS.ProcessEnv = process.env): Usa
     fireworksApi: configured(env.PI_FIREWORKS_API_ENDPOINT, DEFAULT_FIREWORKS_API_ENDPOINT),
     fireworksAccountId: env.PI_FIREWORKS_ACCOUNT_ID?.trim() || undefined,
     xaiManagementApi: configured(env.PI_XAI_MANAGEMENT_API_ENDPOINT, DEFAULT_XAI_MANAGEMENT_API_ENDPOINT),
+    mistralApi: configured(env.PI_MISTRAL_API_ENDPOINT, DEFAULT_MISTRAL_API_ENDPOINT),
+    openCodeGo: configured(env.PI_OPENCODE_GO_USAGE_ENDPOINT, DEFAULT_OPENCODE_GO_USAGE_ENDPOINT),
+    // Fixed to the first-party Radius origin so OAuth credentials bound to one
+    // gateway are never redirected to another origin via environment variables.
+    radiusApi: DEFAULT_RADIUS_API_ENDPOINT,
+    xiaomiBalance: configured(env.PI_XIAOMI_BALANCE_ENDPOINT, DEFAULT_XIAOMI_BALANCE_ENDPOINT),
+    xiaomiTokenPlanCn: configured(env.PI_XIAOMI_TOKEN_PLAN_CN_USAGE_ENDPOINT, DEFAULT_XIAOMI_TOKEN_PLAN_CN_USAGE_ENDPOINT),
+    xiaomiTokenPlanAms: configured(env.PI_XIAOMI_TOKEN_PLAN_AMS_USAGE_ENDPOINT, DEFAULT_XIAOMI_TOKEN_PLAN_AMS_USAGE_ENDPOINT),
+    xiaomiTokenPlanSgp: configured(env.PI_XIAOMI_TOKEN_PLAN_SGP_USAGE_ENDPOINT, DEFAULT_XIAOMI_TOKEN_PLAN_SGP_USAGE_ENDPOINT),
   };
 }
 
@@ -272,7 +315,11 @@ function combineSignals(timeoutSignal: AbortSignal | undefined, externalSignal: 
   return timeoutSignal ?? externalSignal;
 }
 
-async function requestJson(url: string, init: RequestInit, config: RequestConfig = {}): Promise<JsonRequestResult> {
+async function requestJson(
+  url: string,
+  init: RequestInit,
+  config: RequestConfig & { parseErrorBody?: boolean } = {},
+): Promise<JsonRequestResult> {
   const fetchFn = config.fetchFn ?? (fetch as unknown as FetchLike);
   const timeoutMs = config.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const timeoutController = timeoutMs > 0 ? new AbortController() : undefined;
@@ -288,7 +335,15 @@ async function requestJson(url: string, init: RequestInit, config: RequestConfig
 
     const response = await fetchFn(url, { ...init, signal });
     if (!response.ok) {
-      return { ok: false, error: `HTTP ${response.status}`, status: response.status, headers: response.headers };
+      let data: unknown;
+      if (config.parseErrorBody) {
+        try {
+          data = await response.json();
+        } catch {
+          // Ignore non-JSON error bodies.
+        }
+      }
+      return { ok: false, error: `HTTP ${response.status}`, status: response.status, headers: response.headers, data };
     }
 
     try {
@@ -494,6 +549,7 @@ function hydrateUsageResets(usage: UsageData, nowMs = Date.now()): UsageData {
     ...usage,
     sessionResetsIn: usage.sessionResetsAt ? formatResetsAt(usage.sessionResetsAt, nowMs) : usage.sessionResetsIn,
     weeklyResetsIn: usage.weeklyResetsAt ? formatResetsAt(usage.weeklyResetsAt, nowMs) : usage.weeklyResetsIn,
+    monthlyResetsIn: usage.monthlyResetsAt ? formatResetsAt(usage.monthlyResetsAt, nowMs) : usage.monthlyResetsIn,
   };
 }
 
@@ -501,8 +557,10 @@ function snapshotUsage(usage: UsageData, nowMs = Date.now()): UsageData {
   return {
     session: usage.session,
     weekly: usage.weekly,
+    monthly: usage.monthly,
     sessionQuota: usage.sessionQuota,
     weeklyQuota: usage.weeklyQuota,
+    monthlyQuota: usage.monthlyQuota,
     quotaHidden: usage.quotaHidden,
     accountBalance: usage.accountBalance,
     accountBalanceDetails: usage.accountBalanceDetails,
@@ -510,12 +568,15 @@ function snapshotUsage(usage: UsageData, nowMs = Date.now()): UsageData {
     accountSpend: usage.accountSpend,
     sessionResetsAt: usage.sessionResetsAt,
     weeklyResetsAt: usage.weeklyResetsAt,
+    monthlyResetsAt: usage.monthlyResetsAt,
     sessionResetsIn: usage.sessionResetsIn,
     weeklyResetsIn: usage.weeklyResetsIn,
+    monthlyResetsIn: usage.monthlyResetsIn,
     extraSpend: usage.extraSpend,
     extraLimit: usage.extraLimit,
     sessionLabel: usage.sessionLabel,
     weeklyLabel: usage.weeklyLabel,
+    monthlyLabel: usage.monthlyLabel,
     sessionHidden: usage.sessionHidden,
     weeklyHidden: usage.weeklyHidden,
     notice: usage.notice,
@@ -1538,7 +1599,542 @@ export async function fetchZaiUsage(
   return extractUsageFromPayload(result.data) ?? { session: 0, weekly: 0, error: "unrecognized response shape" };
 }
 
-// Inference hosts Pi 1.3 uses for each supported provider. A model whose
+function normalizeUtcDateTime(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const trimmed = value.trim();
+  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+  return normalizeIsoDate(isoCandidate);
+}
+
+function readCurrencyCode(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(normalized) ? normalized : undefined;
+}
+
+interface MistralLimitWindow {
+  percent: number;
+  quota: AccountQuota;
+  resetsAt?: string;
+  isKeyLimit: boolean;
+}
+
+function mistralLimitCoversApi(limit: Record<string, unknown>): boolean {
+  const product = typeof limit.product === "string" ? limit.product.trim().toLowerCase() : "";
+  if (product === "api" || product === "all") return true;
+  if (Array.isArray(limit.products)) {
+    return limit.products.some((entry) => {
+      const value = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+      return value === "api" || value === "all";
+    });
+  }
+  return false;
+}
+
+function pickMistralApiSpendingLimit(limitsPayload: unknown): MistralLimitWindow | undefined {
+  const root = asObject(limitsPayload);
+  if (!root) return undefined;
+  const candidates: MistralLimitWindow[] = [];
+
+  const collect = (rawLimits: unknown, isKeyLimit: boolean) => {
+    if (!Array.isArray(rawLimits)) return;
+    for (const entry of rawLimits) {
+      const limit = asObject(entry);
+      if (!limit || !mistralLimitCoversApi(limit)) continue;
+      const amount = readNumber(limit.amount);
+      const used = readNumber(limit.used);
+      if (amount === null || amount <= 0 || used === null || used < 0) continue;
+      const percent = Math.max(0, Math.min(100, (used / amount) * 100));
+      candidates.push({
+        percent: Number(percent.toFixed(2)),
+        quota: { used, limit: amount, unit: readCurrencyCode(limit.currency) },
+        resetsAt: normalizeIsoDate(limit.resets_at ?? limit.resetsAt),
+        isKeyLimit,
+      });
+    }
+  };
+
+  // With an API key, Mistral returns only the active key's entry when it has a
+  // limit. Require a single key entry so another key's limit is never attributed.
+  if (Array.isArray(root.api_keys) && root.api_keys.length === 1) {
+    collect(asObject(root.api_keys[0])?.limits, true);
+  }
+  const user = asObject(root.user);
+  if (user && user.exempt !== true) collect(user.limits, false);
+
+  return candidates.reduce<MistralLimitWindow | undefined>((best, candidate) => {
+    if (!best) return candidate;
+    if (candidate.percent !== best.percent) return candidate.percent > best.percent ? candidate : best;
+    if (candidate.isKeyLimit !== best.isKeyLimit) return candidate.isKeyLimit ? candidate : best;
+    return candidate.quota.limit < best.quota.limit ? candidate : best;
+  }, undefined);
+}
+
+export function extractMistralBillingFromPayloads(
+  budgetPayload: unknown,
+  limitsPayload: unknown,
+  subscriptionPayload: unknown,
+  nowMs = Date.now(),
+): UsageData | null {
+  const budgetRoot = asObject(budgetPayload);
+  const limitsRoot = asObject(limitsPayload);
+  const subscription = asObject(subscriptionPayload);
+
+  // Only inspect api_budget; third-party harnesses like Pi consume API usage,
+  // never vibe_budget.
+  const apiBudget = asObject(budgetRoot?.api_budget);
+  const windows = Array.isArray(apiBudget?.windows) ? apiBudget.windows.map(asObject).filter(Boolean) : [];
+  const monthWindow = windows.find((entry) => String(entry?.name ?? "").toLowerCase() === "month") ?? windows[0];
+  const initialBudget = readNumber(apiBudget?.initial_budget);
+  const budgetLimit = readNumber(monthWindow?.amount) ?? initialBudget;
+  const budgetIncluded = apiBudget !== null && apiBudget.included !== false && budgetLimit !== null && budgetLimit > 0;
+
+  let apiBudgetPercent: number | null = null;
+  let apiBudgetQuota: AccountQuota | undefined;
+  let apiBudgetResetsAt: string | undefined;
+  if (budgetIncluded && budgetLimit !== null) {
+    const currency = readCurrencyCode(apiBudget.currency);
+    const windowUsed = readNumber(monthWindow?.used);
+    const rawPercent = readPercentCandidate(
+      readNumber(monthWindow?.usage_percentage ?? apiBudget.usage_percentage),
+    );
+    const derivedPercent = windowUsed !== null ? Math.max(0, Math.min(100, (windowUsed / budgetLimit) * 100)) : null;
+    apiBudgetPercent = rawPercent ?? derivedPercent;
+    if (apiBudgetPercent !== null) {
+      const used = windowUsed ?? Number(((budgetLimit * apiBudgetPercent) / 100).toFixed(6));
+      apiBudgetQuota = { used: Math.max(0, used), limit: budgetLimit, unit: currency };
+      apiBudgetResetsAt = normalizeIsoDate(monthWindow?.resets_at ?? apiBudget.reset_at);
+    }
+  }
+
+  const spendingLimit = pickMistralApiSpendingLimit(limitsPayload);
+  const blockedApi = asObject(asObject(limitsRoot?.blocked)?.api);
+  const blockedWarning = blockedApi ? "API requests are currently blocked by a spending limit" : undefined;
+
+  if (apiBudgetPercent !== null && spendingLimit) {
+    return hydrateUsageResets({
+      ...normalizeUsagePair(apiBudgetPercent, spendingLimit.percent),
+      sessionQuota: apiBudgetQuota,
+      weeklyQuota: spendingLimit.quota,
+      sessionLabel: "API month",
+      weeklyLabel: "Spend cap",
+      sessionResetsAt: apiBudgetResetsAt,
+      weeklyResetsAt: spendingLimit.resetsAt,
+      warning: blockedWarning,
+    }, nowMs);
+  }
+
+  if (apiBudgetPercent !== null) {
+    return hydrateUsageResets({
+      session: Number(apiBudgetPercent.toFixed(2)),
+      weekly: 0,
+      weeklyHidden: true,
+      sessionQuota: apiBudgetQuota,
+      sessionLabel: "API month",
+      sessionResetsAt: apiBudgetResetsAt,
+      warning: blockedWarning,
+    }, nowMs);
+  }
+
+  if (spendingLimit) {
+    return hydrateUsageResets({
+      session: spendingLimit.percent,
+      weekly: 0,
+      weeklyHidden: true,
+      sessionQuota: spendingLimit.quota,
+      sessionLabel: "Spend cap",
+      sessionResetsAt: spendingLimit.resetsAt,
+      warning: blockedWarning,
+    }, nowMs);
+  }
+
+  const paygEnabled = typeof subscription?.payg_enabled === "boolean" ? subscription.payg_enabled : undefined;
+  if (paygEnabled === true) {
+    return {
+      session: 0,
+      weekly: 0,
+      quotaHidden: true,
+      notice: "Pay-as-you-go · no API budget or spending limit configured",
+      warning: blockedWarning,
+    };
+  }
+  if (paygEnabled === false && typeof subscription?.plan_name === "string") {
+    return {
+      session: 0,
+      weekly: 0,
+      quotaHidden: true,
+      notice: "No included API allowance · enable pay-as-you-go or upgrade in the Mistral console",
+      warning: blockedWarning,
+    };
+  }
+  if (apiBudget !== null || limitsRoot !== null) {
+    return {
+      session: 0,
+      weekly: 0,
+      quotaHidden: true,
+      notice: "No included API budget or spending limit configured",
+      warning: blockedWarning,
+    };
+  }
+  return null;
+}
+
+export async function fetchMistralUsage(
+  token: string,
+  config: FetchConfig & { nowMs?: number } = {},
+): Promise<UsageData> {
+  const endpoints = config.endpoints ?? resolveUsageEndpoints(config.env);
+  const apiBase = endpoints.mistralApi.replace(/\/+$/, "");
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+  const [budget, limits, subscription] = await Promise.all([
+    requestJson(`${apiBase}/v1/billing/budget`, { headers }, config),
+    requestJson(`${apiBase}/v1/billing/spending-limits/me`, { headers }, config),
+    requestJson(`${apiBase}/v1/billing/subscription`, { headers }, config),
+  ]);
+
+  const budgetKnownEmpty = budget.ok || budget.status === 403;
+  const usage = extractMistralBillingFromPayloads(
+    budget.ok ? budget.data : undefined,
+    limits.ok ? limits.data : undefined,
+    subscription.ok ? subscription.data : undefined,
+    config.nowMs,
+  );
+  // Never present unavailable billing data (e.g. budget/limits 5xx) as a
+  // confirmed PAYG-only or unconfigured-budget account.
+  const misleadingEmptyNotice = usage?.quotaHidden === true && (!budgetKnownEmpty || !limits.ok);
+  if (!usage || misleadingEmptyNotice) {
+    const authError = [budget, limits, subscription].find((r) => !r.ok && (r.status === 401 || r.status === 403));
+    if (authError && !authError.ok && !budget.ok && !limits.ok && !subscription.ok) {
+      return { session: 0, weekly: 0, error: authError.error };
+    }
+    const errors = [
+      budget.ok || budget.status === 403 ? undefined : `budget: ${budget.error}`,
+      limits.ok ? undefined : `spending limits: ${limits.error}`,
+      subscription.ok ? undefined : `subscription: ${subscription.error}`,
+    ].filter((value): value is string => Boolean(value));
+    return {
+      session: 0,
+      weekly: 0,
+      error: errors.length > 0 ? errors.join("; ") : "unrecognized Mistral billing response shape",
+    };
+  }
+
+  // Mistral documents HTTP 403 on /v1/billing/budget for users without a seat
+  // or budget to show, so only warn on unexpected partial failures.
+  const partialErrors = [
+    budget.ok || budget.status === 403 ? undefined : `budget unavailable (${budget.error})`,
+    limits.ok ? undefined : `spending limits unavailable (${limits.error})`,
+    subscription.ok ? undefined : `subscription unavailable (${subscription.error})`,
+  ].filter((value): value is string => Boolean(value));
+  const warning = [usage.warning, ...partialErrors].filter((value): value is string => Boolean(value)).join("; ");
+  return { ...usage, warning: warning || undefined };
+}
+
+export function extractOpenCodeGoUsageFromPayload(payload: unknown, nowMs = Date.now()): UsageData | null {
+  const root = asObject(payload);
+  const usage = asObject(root?.usage) ?? root;
+  if (!usage) return null;
+
+  const readWindow = (value: unknown) => {
+    const win = asObject(value);
+    if (!win) return null;
+    const percent = readPercentCandidate(readNumber(win.percent));
+    if (percent === null) return null;
+    return {
+      percent: Number(percent.toFixed(2)),
+      resetsAt: normalizeIsoDate(win.resetsAt ?? win.resets_at),
+    };
+  };
+
+  const rolling = readWindow(usage.rolling);
+  const weekly = readWindow(usage.weekly);
+  const monthly = readWindow(usage.monthly);
+  if (!rolling && !weekly && !monthly) return null;
+
+  return hydrateUsageResets({
+    session: rolling?.percent ?? 0,
+    weekly: weekly?.percent ?? 0,
+    ...(monthly ? { monthly: monthly.percent, monthlyLabel: "Monthly", monthlyResetsAt: monthly.resetsAt } : {}),
+    ...(!rolling ? { sessionHidden: true } : {}),
+    ...(!weekly ? { weeklyHidden: true } : {}),
+    sessionLabel: "5-hour",
+    weeklyLabel: "Weekly",
+    sessionResetsAt: rolling?.resetsAt,
+    weeklyResetsAt: weekly?.resetsAt,
+  }, nowMs);
+}
+
+export async function fetchOpenCodeGoUsage(
+  token: string,
+  config: FetchConfig & { nowMs?: number } = {},
+): Promise<UsageData> {
+  const endpoints = config.endpoints ?? resolveUsageEndpoints(config.env);
+  const result = await requestJson(endpoints.openCodeGo, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+  }, { ...config, parseErrorBody: true });
+
+  if (!result.ok) {
+    if (result.status === 403) {
+      const errorObj = asObject(asObject(result.data)?.error);
+      const errorType = typeof errorObj?.type === "string" ? errorObj.type.toLowerCase() : "";
+      const errorMessage = typeof errorObj?.message === "string" ? errorObj.message.toLowerCase() : "";
+      if (errorType === "entitlementerror" || errorMessage.includes("subscription required")) {
+        return {
+          session: 0,
+          weekly: 0,
+          quotaHidden: true,
+          notice: "No active OpenCode Go subscription",
+        };
+      }
+    }
+    return { session: 0, weekly: 0, error: result.error };
+  }
+
+  return extractOpenCodeGoUsageFromPayload(result.data, config.nowMs) ?? {
+    session: 0,
+    weekly: 0,
+    error: "unrecognized response shape",
+  };
+}
+
+export function extractRadiusUsageFromPayloads(
+  billingPayload: unknown,
+  membershipPayload: unknown,
+  principalId?: string,
+  nowMs = Date.now(),
+): UsageData | null {
+  const billing = asObject(billingPayload);
+  const membershipRoot = asObject(membershipPayload);
+  const currency = readCurrencyCode(billing?.currency ?? membershipRoot?.currency) ?? "USD";
+
+  const balanceObj = asObject(billing?.balance);
+  const available = readNumber(balanceObj?.available);
+  const creditBalance = readNumber(balanceObj?.credit_balance);
+  const reserved = readNumber(balanceObj?.reserved);
+  const accountBalance = available !== null
+    ? { amount: available, unit: currency, label: "Balance" } satisfies AccountBalance
+    : undefined;
+  const accountBalanceDetails: AccountBalance[] = [];
+  if (reserved !== null && reserved > 0) {
+    if (creditBalance !== null) {
+      accountBalanceDetails.push({ amount: creditBalance, unit: currency, label: "Credit balance" });
+    }
+    accountBalanceDetails.push({ amount: reserved, unit: currency, label: "Reserved" });
+  }
+
+  const monthlySpend = readNumber(asObject(billing?.current_period)?.actual_charged);
+  const lifetimeSpend = readNumber(asObject(billing?.all_time)?.actual_charged);
+  const accountSpend: AccountSpend | undefined = monthlySpend !== null || lifetimeSpend !== null
+    ? {
+        unit: currency,
+        monthly: monthlySpend ?? undefined,
+        lifetime: lifetimeSpend ?? undefined,
+      }
+    : undefined;
+
+  let membershipPercent: number | null = null;
+  let membershipQuota: AccountQuota | undefined;
+  let membershipResetsAt: string | undefined;
+  const membershipObj = asObject(membershipRoot?.membership);
+  const membershipStatus = typeof membershipObj?.status === "string" ? membershipObj.status.toLowerCase() : "";
+  const membershipInactive = ["canceled", "cancelled", "expired", "incomplete_expired"].includes(membershipStatus);
+  if (membershipObj && !membershipInactive && principalId && Array.isArray(membershipRoot?.seats)) {
+    const seat = membershipRoot.seats
+      .map(asObject)
+      .find((entry) => typeof entry?.principal_id === "string" && entry.principal_id === principalId);
+    if (seat) {
+      const tiers = Array.isArray(membershipRoot.tiers) ? membershipRoot.tiers.map(asObject).filter(Boolean) : [];
+      const matchingTier = tiers.find((tier) => tier?.id === seat.tier);
+      const allowance = readNumber(seat.allowance) ?? readNumber(matchingTier?.monthly_allowance);
+      const used = readNumber(seat.used);
+      if (allowance !== null && allowance > 0 && used !== null && used >= 0) {
+        membershipPercent = Number(Math.max(0, Math.min(100, (used / allowance) * 100)).toFixed(2));
+        membershipQuota = { used, limit: allowance, unit: currency };
+        membershipResetsAt = normalizeIsoDate(membershipObj.current_period_end);
+      }
+    }
+  }
+
+  if (membershipPercent === null && !accountBalance && !accountSpend) return null;
+
+  return hydrateUsageResets({
+    session: membershipPercent ?? 0,
+    weekly: 0,
+    quotaHidden: membershipPercent === null,
+    weeklyHidden: true,
+    sessionQuota: membershipQuota,
+    sessionLabel: membershipPercent !== null ? "Monthly" : undefined,
+    sessionResetsAt: membershipResetsAt,
+    accountBalance,
+    accountBalanceDetails: accountBalanceDetails.length > 0 ? accountBalanceDetails : undefined,
+    accountSpend,
+    warning: membershipPercent === null && available !== null && available <= 0
+      ? "Balance exhausted; inference requests may be rejected"
+      : undefined,
+  }, nowMs);
+}
+
+export async function fetchRadiusUsage(
+  token: string,
+  config: FetchConfig & { nowMs?: number } = {},
+): Promise<UsageData> {
+  const endpoints = config.endpoints ?? resolveUsageEndpoints(config.env);
+  const apiBase = endpoints.radiusApi.replace(/\/+$/, "");
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+
+  const contextResult = await requestJson(`${apiBase}/v1/context`, { headers }, config);
+  if (!contextResult.ok) return { session: 0, weekly: 0, error: `context: ${contextResult.error}` };
+
+  const contextRoot = asObject(contextResult.data);
+  const orgId = typeof asObject(contextRoot?.organization)?.id === "string"
+    ? String(asObject(contextRoot?.organization)?.id).trim()
+    : "";
+  if (!orgId) return { session: 0, weekly: 0, error: "context did not return an organization ID" };
+  const principalId = typeof asObject(contextRoot?.actor)?.principal_id === "string"
+    ? String(asObject(contextRoot?.actor)?.principal_id).trim() || undefined
+    : undefined;
+
+  const org = encodeURIComponent(orgId);
+  const [billing, membership] = await Promise.all([
+    requestJson(`${apiBase}/v1/organizations/${org}/billing`, { headers }, config),
+    requestJson(`${apiBase}/v1/organizations/${org}/billing/membership`, { headers }, config),
+  ]);
+
+  const usage = extractRadiusUsageFromPayloads(
+    billing.ok ? billing.data : undefined,
+    membership.ok ? membership.data : undefined,
+    principalId,
+    config.nowMs,
+  );
+  if (!usage) {
+    const errors = [
+      billing.ok ? undefined : `billing: ${billing.error}`,
+      membership.ok ? undefined : `membership: ${membership.error}`,
+    ].filter((value): value is string => Boolean(value));
+    return {
+      session: 0,
+      weekly: 0,
+      error: errors.length > 0 ? errors.join("; ") : "unrecognized Radius billing response shape",
+    };
+  }
+
+  const partialErrors = [
+    billing.ok ? undefined : `billing unavailable (${billing.error})`,
+    membership.ok ? undefined : `membership unavailable (${membership.error})`,
+  ].filter((value): value is string => Boolean(value));
+  const warning = [usage.warning, ...partialErrors].filter((value): value is string => Boolean(value)).join("; ");
+  return { ...usage, warning: warning || undefined };
+}
+
+export function extractXiaomiBalanceFromPayload(payload: unknown): UsageData | null {
+  const root = asObject(payload);
+  const rawBalances = Array.isArray(root?.balance_infos) ? root.balance_infos : [];
+  const balances = rawBalances.map(asObject).filter((value): value is Record<string, unknown> => value !== null);
+  if (balances.length === 0) return null;
+
+  const parsed = balances.flatMap((balance) => {
+    const unit = readCurrencyCode(balance.currency) ?? "USD";
+    const total = readNumber(balance.total_available ?? balance.totalAvailable);
+    if (total === null) return [];
+    return [{
+      total: { amount: total, unit, label: "Available balance" } satisfies AccountBalance,
+      cash: readNumber(balance.cash_balance ?? balance.cashBalance),
+      gift: readNumber(balance.gift_balance ?? balance.giftBalance),
+      creditAvailable: readNumber(balance.credit_available ?? balance.creditAvailable),
+      frozen: readNumber(balance.frozen_balance ?? balance.frozenBalance),
+    }];
+  });
+  const primary = parsed[0];
+  if (!primary) return null;
+
+  const details: AccountBalance[] = [];
+  if (primary.cash !== null) details.push({ amount: primary.cash, unit: primary.total.unit, label: "Cash" });
+  if (primary.gift !== null) details.push({ amount: primary.gift, unit: primary.total.unit, label: "Bonus" });
+  if (primary.creditAvailable !== null && primary.creditAvailable > 0) {
+    details.push({ amount: primary.creditAvailable, unit: primary.total.unit, label: "Credit available" });
+  }
+  if (primary.frozen !== null && primary.frozen > 0) {
+    details.push({ amount: primary.frozen, unit: primary.total.unit, label: "Frozen" });
+  }
+  for (const additional of parsed.slice(1)) details.push(additional.total);
+
+  return {
+    session: 0,
+    weekly: 0,
+    quotaHidden: true,
+    accountBalance: primary.total,
+    accountBalanceDetails: details,
+    warning: root?.is_available === false
+      ? "Balance is not currently available for API use"
+      : primary.total.amount <= 0
+        ? "Balance exhausted; inference requests may be rejected"
+        : undefined,
+  };
+}
+
+export async function fetchXiaomiBalance(token: string, config: FetchConfig = {}): Promise<UsageData> {
+  const endpoints = config.endpoints ?? resolveUsageEndpoints(config.env);
+  const result = await requestJson(endpoints.xiaomiBalance, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+  }, config);
+  if (!result.ok) return { session: 0, weekly: 0, error: result.error };
+  return extractXiaomiBalanceFromPayload(result.data) ?? {
+    session: 0,
+    weekly: 0,
+    error: "unrecognized response shape",
+  };
+}
+
+export function extractXiaomiTokenPlanFromPayload(payload: unknown, nowMs = Date.now()): UsageData | null {
+  const root = asObject(payload);
+  const quota = asObject(root?.quota);
+  if (!quota) return null;
+
+  const total = readNumber(quota.total_credits ?? quota.totalCredits);
+  const used = readNumber(quota.used_credits ?? quota.usedCredits);
+  const remaining = readNumber(quota.remaining_credits ?? quota.remainingCredits);
+  if (total === null || total <= 0) return null;
+  const usedAmount = used ?? (remaining === null ? null : Math.max(0, total - remaining));
+  if (usedAmount === null) return null;
+
+  const percent = Math.max(0, Math.min(100, (usedAmount / total) * 100));
+  const period = asObject(root?.period);
+  const resetsAt = normalizeUtcDateTime(period?.end_at ?? period?.endAt);
+  return hydrateUsageResets({
+    session: Number(percent.toFixed(2)),
+    weekly: 0,
+    weeklyHidden: true,
+    sessionQuota: { used: Math.max(0, usedAmount), limit: total, unit: "credits" },
+    sessionLabel: "Period",
+    sessionResetsAt: resetsAt,
+  }, nowMs);
+}
+
+export async function fetchXiaomiTokenPlanUsage(
+  token: string,
+  provider: "xiaomi-token-plan-cn" | "xiaomi-token-plan-ams" | "xiaomi-token-plan-sgp",
+  config: FetchConfig & { nowMs?: number } = {},
+): Promise<UsageData> {
+  const endpoints = config.endpoints ?? resolveUsageEndpoints(config.env);
+  const endpoint = provider === "xiaomi-token-plan-ams"
+    ? endpoints.xiaomiTokenPlanAms
+    : provider === "xiaomi-token-plan-sgp"
+      ? endpoints.xiaomiTokenPlanSgp
+      : endpoints.xiaomiTokenPlanCn;
+  const result = await requestJson(endpoint, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+  }, config);
+  if (!result.ok) return { session: 0, weekly: 0, error: result.error };
+  return extractXiaomiTokenPlanFromPayload(result.data, config.nowMs) ?? {
+    session: 0,
+    weekly: 0,
+    error: "unrecognized response shape",
+  };
+}
+
+// Default inference hosts Pi uses for each supported provider. A model whose
 // baseUrl points elsewhere (a proxy, LiteLLM, or another gateway) does not spend
 // that provider's quota, so the footer shows no bar instead of a wrong one,
 // unless the host is a supported gateway.
@@ -1558,6 +2154,13 @@ const PROVIDER_HOSTS: Record<ProviderKey, readonly string[]> = {
   vercel: ["ai-gateway.vercel.sh"],
   fireworks: ["api.fireworks.ai"],
   xai: ["api.x.ai"],
+  mistral: ["api.mistral.ai"],
+  "opencode-go": ["opencode.ai"],
+  radius: ["radius.pi.dev"],
+  xiaomi: ["api.xiaomimimo.com"],
+  "xiaomi-token-plan-cn": ["token-plan-cn.xiaomimimo.com"],
+  "xiaomi-token-plan-ams": ["token-plan-ams.xiaomimimo.com"],
+  "xiaomi-token-plan-sgp": ["token-plan-sgp.xiaomimimo.com"],
 };
 
 // Providers that also serve documented regional subdomains, such as
@@ -1635,6 +2238,13 @@ function providerFromId(providerId: string | undefined): ProviderKey | null {
     case "vercel-ai-gateway": return "vercel";
     case "fireworks": return "fireworks";
     case "xai": return "xai";
+    case "mistral": return "mistral";
+    case "opencode-go": return "opencode-go";
+    case "radius": return "radius";
+    case "xiaomi": return "xiaomi";
+    case "xiaomi-token-plan-cn": return "xiaomi-token-plan-cn";
+    case "xiaomi-token-plan-ams": return "xiaomi-token-plan-ams";
+    case "xiaomi-token-plan-sgp": return "xiaomi-token-plan-sgp";
     default: return null;
   }
 }
@@ -1656,6 +2266,13 @@ export function providerToPiProviderId(provider: ProviderKey): PiProviderId {
     case "vercel": return "vercel-ai-gateway";
     case "fireworks": return "fireworks";
     case "xai": return XAI_MANAGEMENT_PROVIDER_ID;
+    case "mistral": return "mistral";
+    case "opencode-go": return "opencode-go";
+    case "radius": return "radius";
+    case "xiaomi": return "xiaomi";
+    case "xiaomi-token-plan-cn": return "xiaomi-token-plan-cn";
+    case "xiaomi-token-plan-ams": return "xiaomi-token-plan-ams";
+    case "xiaomi-token-plan-sgp": return "xiaomi-token-plan-sgp";
   }
 }
 
@@ -1701,6 +2318,10 @@ function formatQuotaAmount(amount: number, unit: string | undefined, compact: bo
 }
 
 export function formatQuota(quota: AccountQuota, compact = false): string {
+  const currency = quota.unit !== undefined && /^[A-Z]{3}$/.test(quota.unit) ? quota.unit : undefined;
+  if (compact && quota.unit && !currency) {
+    return `${formatQuotaAmount(quota.used, undefined, true)}/${formatQuotaAmount(quota.limit, undefined, true)} ${quota.unit}`;
+  }
   const separator = compact ? "/" : " / ";
   return formatQuotaAmount(quota.used, quota.unit, compact) + separator +
     formatQuotaAmount(quota.limit, quota.unit, compact);
@@ -1733,6 +2354,13 @@ export async function fetchAllUsages(
     vercel: null,
     fireworks: null,
     xai: null,
+    mistral: null,
+    "opencode-go": null,
+    radius: null,
+    xiaomi: null,
+    "xiaomi-token-plan-cn": null,
+    "xiaomi-token-plan-ams": null,
+    "xiaomi-token-plan-sgp": null,
   };
   const tasks: Promise<void>[] = [];
 
@@ -1771,6 +2399,37 @@ export async function fetchAllUsages(
     assign("fireworks", fetchFireworksUsage(tokens.fireworks, { ...config, endpoints, nowMs: config.nowMs }));
   }
   if (tokens.xai) assign("xai", fetchXaiUsage(tokens.xai, { ...config, endpoints }));
+  if (tokens.mistral) {
+    assign("mistral", fetchMistralUsage(tokens.mistral, { ...config, endpoints, nowMs: config.nowMs }));
+  }
+  if (tokens["opencode-go"]) {
+    assign("opencode-go", fetchOpenCodeGoUsage(tokens["opencode-go"], { ...config, endpoints, nowMs: config.nowMs }));
+  }
+  if (tokens.radius) {
+    assign("radius", fetchRadiusUsage(tokens.radius, { ...config, endpoints, nowMs: config.nowMs }));
+  }
+  if (tokens.xiaomi) assign("xiaomi", fetchXiaomiBalance(tokens.xiaomi, { ...config, endpoints }));
+  if (tokens["xiaomi-token-plan-cn"]) {
+    assign("xiaomi-token-plan-cn", fetchXiaomiTokenPlanUsage(
+      tokens["xiaomi-token-plan-cn"],
+      "xiaomi-token-plan-cn",
+      { ...config, endpoints, nowMs: config.nowMs },
+    ));
+  }
+  if (tokens["xiaomi-token-plan-ams"]) {
+    assign("xiaomi-token-plan-ams", fetchXiaomiTokenPlanUsage(
+      tokens["xiaomi-token-plan-ams"],
+      "xiaomi-token-plan-ams",
+      { ...config, endpoints, nowMs: config.nowMs },
+    ));
+  }
+  if (tokens["xiaomi-token-plan-sgp"]) {
+    assign("xiaomi-token-plan-sgp", fetchXiaomiTokenPlanUsage(
+      tokens["xiaomi-token-plan-sgp"],
+      "xiaomi-token-plan-sgp",
+      { ...config, endpoints, nowMs: config.nowMs },
+    ));
+  }
 
   await Promise.all(tasks);
 
